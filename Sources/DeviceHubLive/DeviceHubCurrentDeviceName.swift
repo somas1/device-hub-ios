@@ -1,6 +1,8 @@
 import Darwin
 import Foundation
-import UIKit
+#if canImport(UIKit)
+    import UIKit
+#endif
 
 /// Resolves the controller's user-assigned iPhone or iPad name.
 ///
@@ -13,15 +15,17 @@ public enum DeviceHubCurrentDeviceName {
     private typealias MobileGestaltCopyAnswer =
         @convention(c) (CFString) -> Unmanaged<CFTypeRef>?
 
-    /// Returns the best available device name for nearby-pairing UI.
-    @MainActor
-    public static func load() -> String {
-        resolve(
-            privateName: privateUIKitName() ?? mobileGestaltName(),
-            publicName: UIDevice.current.name,
-            modelName: UIDevice.current.model
-        )
-    }
+    #if canImport(UIKit)
+        /// Returns the best available device name for nearby-pairing UI.
+        @MainActor
+        public static func load() -> String {
+            resolve(
+                privateName: privateUIKitName() ?? mobileGestaltName(),
+                publicName: UIDevice.current.name,
+                modelName: UIDevice.current.model
+            )
+        }
+    #endif
 
     /// Returns the normalized name explicitly chosen inside Device Hub.
     public static func userProvidedName(
@@ -55,49 +59,51 @@ public enum DeviceHubCurrentDeviceName {
             ?? modelName
     }
 
-    @MainActor
-    private static func privateUIKitName() -> String? {
-        let selector = NSSelectorFromString("_deviceInfoForKey:")
-        guard UIDevice.current.responds(to: selector) else {
+    #if canImport(UIKit)
+        @MainActor
+        private static func privateUIKitName() -> String? {
+            let selector = NSSelectorFromString("_deviceInfoForKey:")
+            guard UIDevice.current.responds(to: selector) else {
+                return nil
+            }
+            return UIDevice.current
+                .perform(selector, with: "DeviceName")?
+                .takeUnretainedValue() as? String
+        }
+
+        private static func mobileGestaltName() -> String? {
+            let paths = [
+                "/usr/lib/libMobileGestalt.dylib",
+                "/System/Library/PrivateFrameworks/MobileGestalt.framework/"
+                    + "MobileGestalt"
+            ]
+
+            for path in paths {
+                guard let handle = dlopen(path, RTLD_NOW) else {
+                    continue
+                }
+                defer {
+                    dlclose(handle)
+                }
+                guard let symbol = dlsym(handle, "MGCopyAnswer") else {
+                    continue
+                }
+                let copyAnswer = unsafeBitCast(
+                    symbol,
+                    to: MobileGestaltCopyAnswer.self
+                )
+                guard
+                    let value = copyAnswer(
+                        "UserAssignedDeviceName" as CFString
+                    )?.takeRetainedValue() as? String
+                else {
+                    continue
+                }
+                return value
+            }
             return nil
         }
-        return UIDevice.current
-            .perform(selector, with: "DeviceName")?
-            .takeUnretainedValue() as? String
-    }
-
-    private static func mobileGestaltName() -> String? {
-        let paths = [
-            "/usr/lib/libMobileGestalt.dylib",
-            "/System/Library/PrivateFrameworks/MobileGestalt.framework/"
-                + "MobileGestalt"
-        ]
-
-        for path in paths {
-            guard let handle = dlopen(path, RTLD_NOW) else {
-                continue
-            }
-            defer {
-                dlclose(handle)
-            }
-            guard let symbol = dlsym(handle, "MGCopyAnswer") else {
-                continue
-            }
-            let copyAnswer = unsafeBitCast(
-                symbol,
-                to: MobileGestaltCopyAnswer.self
-            )
-            guard
-                let value = copyAnswer(
-                    "UserAssignedDeviceName" as CFString
-                )?.takeRetainedValue() as? String
-            else {
-                continue
-            }
-            return value
-        }
-        return nil
-    }
+    #endif
 
     private static func normalized(_ value: String?) -> String? {
         guard

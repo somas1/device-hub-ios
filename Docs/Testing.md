@@ -32,6 +32,22 @@ SwiftFormat skips files that carry the macOS hidden flag when it scans a
 folder, and files in some checkouts (for example under `.worktrees/`) can end
 up with that flag. The check fails if no files were checked.
 
+## Mac host tests of the native boundary
+
+`mise run test:live-macos` builds `Sources/DeviceHubLive` (the Swift side of
+the C boundary) for macOS and runs `Tests/DeviceHubLiveTests` on this Mac. It
+uses no simulator and no device, and it is part of `mise run test`. The test
+bundle links the macOS slice of the Rust XCFramework, so the run also proves
+that slice links.
+
+The Mac build uses three targets of its own in `project.yml`
+(`DeviceHubPrivateMediaMac`, `DeviceHubLiveMac`, `DeviceHubLiveMacTests`) and
+the `DeviceHubLiveMac` scheme. The iOS targets and the `DeviceHub` scheme are
+not shared with it. Two things are iOS-only and stay out of the Mac build:
+the installed-app reporter with its tests, and the UIKit keyboard responder
+tests. In `DeviceHubCurrentDeviceName.swift` the UIKit and MobileGestalt
+lookups sit behind `#if canImport(UIKit)`; the rest of the file is shared.
+
 ## Simulator ownership
 
 `mise run test:app`, `mise run test:media`, and snapshot recording each own one

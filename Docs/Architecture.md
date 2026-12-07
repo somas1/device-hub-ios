@@ -154,6 +154,9 @@ handle was destroyed, not that the device released input.
 - Rust source and `Cargo.lock` are pinned; the XCFramework is reproducibly built
   for arm64 device, arm64 simulator, and arm64 macOS. The app links only the
   iOS slices; the macOS slice serves host command-line tools.
+- `Sources/DeviceHubLive` also builds as a macOS static library
+  (`DeviceHubLiveMac` in `project.yml`) from the same files, so a host tool
+  can use the same C boundary. Nothing in the iOS app depends on that target.
 - Signing configuration is local and never committed. Unsigned simulator builds
   and locally signed device archives use the same generated project.
 

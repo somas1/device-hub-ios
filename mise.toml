@@ -52,6 +52,7 @@ run = [
   { task = "test:rust" },
   { task = "test:media" },
   { task = "test:swift" },
+  { task = "test:live-macos" },
   { task = "test:app" },
 ]
 
@@ -70,6 +71,10 @@ run = "Scripts/test-core.sh"
 [tasks."test:media"]
 description = "Run native media boundary tests"
 run = "Sources/DeviceHubPrivateMedia/Tests/run-tests.sh"
+
+[tasks."test:live-macos"]
+description = "Run the native boundary tests on the Mac host"
+run = "Scripts/test-live-macos.sh"
 
 [tasks."test:app"]
 description = "Run app integration tests in an iOS Simulator"

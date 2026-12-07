@@ -1,7 +1,9 @@
 # Agent control
 
-Status: **proposed**. Nothing in this document is implemented yet. It records
-the design that the following pull requests build, one topic at a time.
+Status: **proposed**. The controller itself is not built yet; steps 2 and 3
+of [Order of work](#order-of-work) (the Mac builds it will link) are in the
+tree. This document records the design that the remaining pull requests
+build, one topic at a time.
 
 ## Goal
 
@@ -56,18 +58,20 @@ copies in step. A Swift executable reuses the tested code instead.
 
 ### What already works on macOS, and what does not
 
-Read from the tree at the time of writing:
+Checked against the tree:
 
 - `Packages/DeviceHubKit` already declares macOS as a platform, and
   `mise run test:swift` runs the package tests on the Mac host.
 - `mise run test:rust` already builds and tests `device-hub-ffi` for the host.
-- `Rust/Artifacts/DeviceHubFFI.xcframework` has only iOS device and simulator
-  slices. A macOS slice (`aarch64-apple-darwin`) has to be added.
-- `Sources/DeviceHubLive`, the Swift side of the C boundary, is an iOS-only
-  target in `project.yml`. Two of its files import UIKit (the device-name
-  reader and the installed-app reporter); the controller needs neither.
-- `Sources/DeviceHubPrivateMedia` is iOS-only. The session path treats it as
-  optional, and the controller will not use it: video arrives as complete
+- `Rust/Artifacts/DeviceHubFFI.xcframework` has a macOS slice
+  (`aarch64-apple-darwin`) beside the iOS device and simulator slices.
+- `Sources/DeviceHubLive`, the Swift side of the C boundary, builds for macOS
+  as the `DeviceHubLiveMac` target, and `mise run test:live-macos` runs its
+  tests on the Mac host. The installed-app reporter and the UIKit device-name
+  lookup are iOS-only and are left out; the controller needs neither.
+- `Sources/DeviceHubPrivateMedia` is compiled for macOS only because the
+  shared boundary code names its types. The session path treats it as
+  optional and the controller never creates it: video arrives as complete
   HEVC access units from Rust and is decoded by `DeviceHubMedia`.
 
 ## Shape

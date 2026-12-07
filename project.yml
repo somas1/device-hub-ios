@@ -154,6 +154,98 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: "YES"
         PRODUCT_BUNDLE_IDENTIFIER: "$(DEVICE_HUB_BUNDLE_IDENTIFIER).LiveTests"
+  DeviceHubPrivateMediaMac:
+    type: framework
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Sources/DeviceHubPrivateMedia/DHAVConferenceReceiver.mm
+      - path: Sources/DeviceHubPrivateMedia/include
+        headerVisibility: public
+    dependencies:
+      - sdk: Foundation.framework
+      - sdk: QuartzCore.framework
+    settings:
+      base:
+        CLANG_CXX_LANGUAGE_STANDARD: "c++20"
+        CLANG_ENABLE_MODULES: "YES"
+        CLANG_ENABLE_OBJC_ARC: "YES"
+        DEFINES_MODULE: "YES"
+        GENERATE_INFOPLIST_FILE: "YES"
+        MACH_O_TYPE: staticlib
+        PRODUCT_MODULE_NAME: DeviceHubPrivateMedia
+        PRODUCT_NAME: DeviceHubPrivateMedia
+        SKIP_INSTALL: "YES"
+  DeviceHubLiveMac:
+    type: library.static
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Sources/DeviceHubLive
+        excludes:
+          - DeviceHubInstalledAppReporter.swift
+    dependencies:
+      - framework: Rust/Artifacts/DeviceHubFFI.xcframework
+        embed: false
+        link: false
+      - target: DeviceHubPrivateMediaMac
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubCore
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubClient
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubDiagnostics
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubPersistence
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubTransport
+        link: false
+    settings:
+      base:
+        DEFINES_MODULE: "YES"
+        PRODUCT_MODULE_NAME: DeviceHubLive
+        PRODUCT_NAME: DeviceHubLive
+        SKIP_INSTALL: "YES"
+        SWIFT_INSTALL_OBJC_HEADER: "NO"
+  DeviceHubLiveMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "26.0"
+    configFiles:
+      Debug: Config/Project.xcconfig
+      Release: Config/Project.xcconfig
+    sources:
+      - path: Tests/DeviceHubLiveTests
+        excludes:
+          - DeviceHubInstalledAppReporterTests.swift
+          - DeviceKeyboardResponderTests.swift
+    dependencies:
+      - target: DeviceHubLiveMac
+        embed: false
+      - target: DeviceHubPrivateMediaMac
+        embed: false
+      - framework: Rust/Artifacts/DeviceHubFFI.xcframework
+        embed: false
+        link: true
+      - package: DeviceHubKit
+        product: DeviceHubCore
+      - package: DeviceHubKit
+        product: DeviceHubClient
+      - package: DeviceHubKit
+        product: DeviceHubDiagnostics
+      - package: DeviceHubKit
+        product: DeviceHubPersistence
+      - package: DeviceHubKit
+        product: DeviceHubTransport
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: "$(DEVICE_HUB_BUNDLE_IDENTIFIER).LiveMacTests"
 schemes:
   DeviceHub:
     build:
@@ -166,3 +258,12 @@ schemes:
       gatherCoverageData: true
       targets:
         - DeviceHubLiveTests
+  DeviceHubLiveMac:
+    build:
+      targets:
+        DeviceHubLiveMac: all
+        DeviceHubLiveMacTests: [test]
+    test:
+      config: Debug
+      targets:
+        - DeviceHubLiveMacTests
