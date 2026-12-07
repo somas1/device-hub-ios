@@ -149,7 +149,8 @@ handle was destroyed, not that the device released input.
 - SwiftFormat, SwiftLint, Periphery, jscpd, XcodeGen, and AXe are verification
   gates.
 - Rust source and `Cargo.lock` are pinned; the XCFramework is reproducibly built
-  for arm64 device and arm64 simulator.
+  for arm64 device, arm64 simulator, and arm64 macOS. The app links only the
+  iOS slices; the macOS slice serves host command-line tools.
 - Signing configuration is local and never committed. Unsigned simulator builds
   and locally signed device archives use the same generated project.
 

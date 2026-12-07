@@ -182,9 +182,11 @@ Rust/Artifacts/DeviceHubFFI.xcframework
 ```
 
 It contains arm64 iPhoneOS 27.0 and arm64 iOS Simulator 27.0 slices, both with
-a 27.0 minimum deployment target. Verification compares packaged headers to the
-reviewed source, links the public C smoke consumer against both slices, and
-checks each Mach-O platform and minimum OS.
+a 27.0 minimum deployment target, and an arm64 macOS slice with a 26.0 minimum,
+the macOS floor of the Swift package. The app links only the iOS slices; the
+macOS slice is for command-line tools that run on a Mac. Verification compares
+packaged headers to the reviewed source, links the public C smoke consumer
+against every slice, and checks each Mach-O platform and minimum OS.
 
 The Rust target directory is keyed by deployment floor under
 `Rust/.build/cargo-ios-<minimum>` so Cargo cannot reuse object files built for

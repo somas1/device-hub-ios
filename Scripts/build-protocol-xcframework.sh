@@ -17,10 +17,13 @@ readonly HEADER_DIRECTORY="$REPOSITORY_ROOT/Rust/DeviceHubFFI/include"
 readonly ARTIFACT_ROOT="$REPOSITORY_ROOT/Rust/Artifacts"
 readonly OUTPUT="$ARTIFACT_ROOT/DeviceHubFFI.xcframework"
 readonly DEPLOYMENT_TARGET="27.0"
+# The macOS slice serves host tools; its floor matches the Swift package.
+readonly MACOS_DEPLOYMENT_TARGET="26.0"
 readonly DERIVED_DATA_PATH="${DERIVED_DATA_PATH:-$HOME/Library/Developer/Xcode/DerivedData/DeviceHub}"
 readonly BUILD_ROOT="${DEVICE_HUB_PROTOCOL_TARGET_DIR:-$DERIVED_DATA_PATH/Rust/.build/cargo-ios-$DEPLOYMENT_TARGET}"
 readonly DEVICE_TARGET="aarch64-apple-ios"
 readonly SIMULATOR_TARGET="aarch64-apple-ios-sim"
+readonly MACOS_TARGET="aarch64-apple-darwin"
 readonly RUST_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.95.0}"
 readonly SHARED_IOS_SUPPORT_DIR="${SHARED_IOS_SUPPORT_DIR:-$REPOSITORY_ROOT/BuildSupport/shared}"
 readonly LOGGED_RUNNER="$SHARED_IOS_SUPPORT_DIR/scripts/run_logged.py"
@@ -68,7 +71,7 @@ run_logged() {
 python3 "$REPOSITORY_ROOT/BuildSupport/bootstrap_idevice.py"
 
 installed_targets="$(rustup target list --installed --toolchain "$RUST_TOOLCHAIN")"
-for target in "$DEVICE_TARGET" "$SIMULATOR_TARGET"; do
+for target in "$DEVICE_TARGET" "$SIMULATOR_TARGET" "$MACOS_TARGET"; do
   if ! rg -qx "$target" <<<"$installed_targets"; then
     echo "error: missing Rust target $target" >&2
     echo "install it with: rustup target add --toolchain $RUST_TOOLCHAIN $target" >&2
@@ -78,6 +81,7 @@ done
 
 export CARGO_TARGET_DIR="$BUILD_ROOT"
 export IPHONEOS_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
+export MACOSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET"
 export RUSTC
 export RUSTDOC
 RUSTC="$(rustup which rustc --toolchain "$RUST_TOOLCHAIN")"
@@ -102,10 +106,20 @@ SDKROOT="$(/usr/bin/xcrun --sdk iphonesimulator --show-sdk-path)" \
   --locked \
   --target "$SIMULATOR_TARGET"
 
+SDKROOT="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)" \
+  run_logged build-macosx 1740 \
+  "${CARGO[@]}" build \
+  --manifest-path "$MANIFEST" \
+  --package device-hub-ffi \
+  --release \
+  --locked \
+  --target "$MACOS_TARGET"
+
 readonly DEVICE_LIBRARY="$BUILD_ROOT/$DEVICE_TARGET/release/libdevice_hub_ffi.a"
 readonly SIMULATOR_LIBRARY="$BUILD_ROOT/$SIMULATOR_TARGET/release/libdevice_hub_ffi.a"
-if [[ ! -s "$DEVICE_LIBRARY" || ! -s "$SIMULATOR_LIBRARY" ]]; then
-  echo "error: Cargo did not produce both expected static libraries" >&2
+readonly MACOS_LIBRARY="$BUILD_ROOT/$MACOS_TARGET/release/libdevice_hub_ffi.a"
+if [[ ! -s "$DEVICE_LIBRARY" || ! -s "$SIMULATOR_LIBRARY" || ! -s "$MACOS_LIBRARY" ]]; then
+  echo "error: Cargo did not produce every expected static library" >&2
   exit 1
 fi
 
@@ -118,6 +132,8 @@ run_logged create-xcframework 300 /usr/bin/xcodebuild -create-xcframework \
   -library "$DEVICE_LIBRARY" \
   -headers "$HEADER_DIRECTORY" \
   -library "$SIMULATOR_LIBRARY" \
+  -headers "$HEADER_DIRECTORY" \
+  -library "$MACOS_LIBRARY" \
   -headers "$HEADER_DIRECTORY" \
   -output "$STAGED_OUTPUT"
 
