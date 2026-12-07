@@ -10,6 +10,7 @@ let package = Package(
         .macOS(.v26)
     ],
     products: [
+        .library(name: "DeviceHubAgent", targets: ["DeviceHubAgent"]),
         .library(name: "DeviceHubCore", targets: ["DeviceHubCore"]),
         .library(name: "DeviceHubClient", targets: ["DeviceHubClient"]),
         .library(name: "DeviceHubDiagnostics", targets: ["DeviceHubDiagnostics"]),
@@ -42,6 +43,13 @@ let package = Package(
         )
     ],
     targets: [
+        .target(
+            name: "DeviceHubAgent",
+            dependencies: [
+                "DeviceHubClient",
+                "DeviceHubCore"
+            ]
+        ),
         .target(name: "DeviceHubCore"),
         .target(
             name: "DeviceHubClient",
@@ -124,6 +132,10 @@ let package = Package(
                     package: "swift-composable-architecture"
                 )
             ]
+        ),
+        .testTarget(
+            name: "DeviceHubAgentTests",
+            dependencies: ["DeviceHubAgent"]
         ),
         .testTarget(
             name: "DeviceHubCoreTests",

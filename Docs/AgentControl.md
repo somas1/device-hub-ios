@@ -91,6 +91,10 @@ agent (Claude Code, Codex, a script)
   covers it without a device. It depends on `DeviceHubCore` and
   `DeviceHubClient` only, and receives a `DeviceHubClient` like any feature.
   It never sees pair records, addresses, packets, or codec buffers.
+  Two parts exist so far: the request and reply types (`AgentRequest`,
+  `AgentReply`), and `AgentDeviceSession`, which owns at most one session
+  for one device and applies the readiness, no-replay, and release rules of
+  the [safety model](#safety-model).
 - **`dh-agent`** is a macOS tool target in `project.yml`. It is the thin
   shell: argument parsing, the socket, signals, files, and composition of the
   live client. It links the macOS slice of the XCFramework.
@@ -146,6 +150,20 @@ A client sends one line of JSON and reads one line of JSON:
 
 A request with an unknown version, verb, or field is refused. Requests for
 one device run strictly one after another.
+
+A failure reply names one code from a fixed list. The codes so far:
+
+| Code | Meaning |
+| --- | --- |
+| `bad_request` | Not a JSON object, a field of the wrong type, or an unknown field. |
+| `unsupported_version` | `v` is not `1`. |
+| `unknown_verb` | The verb is not one the controller has. |
+| `not_connected` | No session is open for the device. |
+| `not_ready` | A session is open, but input is not enabled yet. Nothing is queued. |
+| `already_connected` | A session for the device is already open or opening. |
+| `connection_failed` | The session could not be opened. |
+| `send_failed` | The transport refused or lost the input. |
+| `release_failed` | The release-all request could not be sent. |
 
 ### MCP tools
 

@@ -31,6 +31,9 @@ DeviceHubApp
   Discovery, media, HID, and their structured tasks after Swift supplies a
   validated endpoint.
 - `DeviceHubDiagnostics` accepts only a deliberately redacted event vocabulary.
+- `DeviceHubAgent` is the pure core of the planned Mac controller described
+  in [Agent control](AgentControl.md). It depends on `DeviceHubCore` and
+  `DeviceHubClient` only, and the app does not link it.
 
 The app and every package hard-target iOS/iPadOS 27.0. There are no legacy
 transport modes; any availability check must protect a specific API introduced

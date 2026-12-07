@@ -1,0 +1,190 @@
+import DeviceHubCore
+import Foundation
+
+/// Closed list of reasons a controller request can fail.
+///
+/// The raw value is the wire code. Messages are fixed text: they never carry
+/// request contents, typed text, screen contents, or addresses.
+public enum AgentErrorCode: String, CaseIterable, Sendable {
+    case badRequest = "bad_request"
+    case unsupportedVersion = "unsupported_version"
+    case unknownVerb = "unknown_verb"
+    case notConnected = "not_connected"
+    case notReady = "not_ready"
+    case alreadyConnected = "already_connected"
+    case connectionFailed = "connection_failed"
+    case sendFailed = "send_failed"
+    case releaseFailed = "release_failed"
+
+    var message: String {
+        switch self {
+        case .badRequest:
+            "The request is not a valid controller request."
+        case .unsupportedVersion:
+            "The request uses a protocol version this controller does not support."
+        case .unknownVerb:
+            "The request names a verb this controller does not have."
+        case .notConnected:
+            "No session is open for the device."
+        case .notReady:
+            "The device is not ready for input."
+        case .alreadyConnected:
+            "A session for the device is already open or opening."
+        case .connectionFailed:
+            "The session could not be opened."
+        case .sendFailed:
+            "The input could not be sent."
+        case .releaseFailed:
+            "Held input could not be released."
+        }
+    }
+}
+
+/// One refused or failed controller request.
+public struct AgentError: Error, Equatable, Sendable {
+    public let code: AgentErrorCode
+
+    public var message: String {
+        code.message
+    }
+
+    public init(_ code: AgentErrorCode) {
+        self.code = code
+    }
+}
+
+/// Verbs the controller understands. Later changes add the input verbs.
+public enum AgentVerb: String, CaseIterable, Sendable {
+    case status
+    case release
+}
+
+/// One request line, checked strictly: an unknown version, verb, or field,
+/// or a field of the wrong type, refuses the whole request.
+public struct AgentRequest: Equatable, Sendable {
+    public static let version = 1
+
+    public let verb: AgentVerb
+    public let device: DeviceID?
+
+    public init(line: Data) throws {
+        do {
+            self = try JSONDecoder().decode(Self.self, from: line)
+        } catch let error as AgentError {
+            throw error
+        } catch {
+            throw AgentError(.badRequest)
+        }
+    }
+}
+
+extension AgentRequest: Decodable {
+    private enum Field: String, CodingKey, CaseIterable {
+        case version = "v"
+        case verb
+        case device
+    }
+
+    private struct AnyField: CodingKey {
+        let stringValue: String
+        let intValue: Int? = nil
+
+        init?(stringValue: String) {
+            self.stringValue = stringValue
+        }
+
+        init?(intValue _: Int) {
+            nil
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let present = try decoder.container(keyedBy: AnyField.self).allKeys
+        guard
+            present.allSatisfy({ Field(rawValue: $0.stringValue) != nil })
+        else {
+            throw AgentError(.badRequest)
+        }
+
+        let fields = try decoder.container(keyedBy: Field.self)
+        guard try fields.decode(Int.self, forKey: .version) == Self.version
+        else {
+            throw AgentError(.unsupportedVersion)
+        }
+        guard
+            let verb = try AgentVerb(
+                rawValue: fields.decode(String.self, forKey: .verb)
+            )
+        else {
+            throw AgentError(.unknownVerb)
+        }
+        let device = try fields.decodeIfPresent(String.self, forKey: .device)
+        guard device != "" else {
+            throw AgentError(.badRequest)
+        }
+
+        self.verb = verb
+        self.device = device.map(DeviceID.init(rawValue:))
+    }
+}
+
+/// What a caller is told about one device's session.
+public struct AgentDeviceStatus: Equatable, Sendable {
+    public enum Phase: String, Sendable {
+        case disconnected
+        case connecting
+        case connected
+    }
+
+    public let phase: Phase
+    /// True only while the session, a live frame, and input readiness all
+    /// belong to the current connection.
+    public let inputEnabled: Bool
+    /// Age of the newest live frame. A still screen sends no new frames, so
+    /// a large age alone does not mean the session is unhealthy.
+    public let frameAgeMilliseconds: Int?
+
+    public init(
+        phase: Phase,
+        inputEnabled: Bool,
+        frameAgeMilliseconds: Int?
+    ) {
+        self.phase = phase
+        self.inputEnabled = inputEnabled
+        self.frameAgeMilliseconds = frameAgeMilliseconds
+    }
+}
+
+/// One reply, written as a single line of JSON.
+public enum AgentReply: Equatable, Sendable {
+    case done
+    case status(AgentDeviceStatus)
+    case failure(AgentError)
+
+    public var line: Data {
+        var object: [String: Any] = ["ok": true]
+        switch self {
+        case .done:
+            break
+        case let .status(status):
+            object["phase"] = status.phase.rawValue
+            object["input_enabled"] = status.inputEnabled
+            object["frame_age_ms"] = status.frameAgeMilliseconds
+        case let .failure(error):
+            object["ok"] = false
+            object["error"] = [
+                "code": error.code.rawValue,
+                "message": error.message
+            ]
+        }
+        // Every value above is a string, number, or boolean, so
+        // serialization cannot fail; the fallback keeps this non-throwing.
+        let json = (
+            try? JSONSerialization.data(
+                withJSONObject: object,
+                options: [.sortedKeys, .withoutEscapingSlashes]
+            )
+        ) ?? Data(#"{"ok":false}"#.utf8)
+        return json + Data("\n".utf8)
+    }
+}
