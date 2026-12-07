@@ -1,0 +1,32 @@
+import DeviceHubAgentShell
+import DeviceHubCore
+import Foundation
+
+// The process around `AgentTool`: signals in, one line of JSON out.
+
+let (stop, stopSignal) = AsyncStream<Void>.makeStream()
+let signalSources = [SIGINT, SIGTERM].map { number in
+    // The default action would end the process before input is released.
+    signal(number, SIG_IGN)
+    // Top-level code is main-actor code, so its handler must run on the
+    // main queue; on any other queue the Swift runtime stops the process.
+    let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+    source.setEventHandler { stopSignal.yield() }
+    source.resume()
+    return source
+}
+
+/// Tests of the real process point the daemon at a private directory.
+let location = ProcessInfo.processInfo.environment["DH_AGENT_SOCKET_DIRECTORY"]
+    .map { AgentSocketLocation(directory: URL(filePath: $0)) } ?? .standard
+
+let result = await AgentTool.run(
+    arguments: Array(CommandLine.arguments.dropFirst()),
+    location: location,
+    // Pairing is not built yet, so no session can be opened.
+    connect: { _ in throw DeviceHubError.needsPairing },
+    stop: stop
+)
+FileHandle.standardOutput.write(result.output)
+withExtendedLifetime(signalSources) {}
+exit(result.exitCode)

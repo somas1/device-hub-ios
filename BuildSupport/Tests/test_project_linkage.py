@@ -102,6 +102,40 @@ class ProjectLinkageTests(unittest.TestCase):
             "the verifier must link the smoke test against the macOS slice",
         )
 
+    def test_the_mac_test_run_builds_and_launches_the_controller_tool(self) -> None:
+        tool = target_block("dh-agent")
+        project = PROJECT_SPECIFICATION.read_text(encoding="utf-8")
+        script = (REPOSITORY_ROOT / "Scripts/test-live-macos.sh").read_text(encoding="utf-8")
+
+        self.assertIn("type: tool", tool)
+        self.assertIn("platform: macOS", tool)
+        self.assertIn('deploymentTarget: "26.0"', tool)
+        self.assertIn("- path: Sources/DeviceHubAgentTool", tool)
+        self.assertIn("product: DeviceHubAgentShell", tool)
+        self.assertIn(
+            "        dh-agent: all\n",
+            project,
+            "the DeviceHubLiveMac scheme must build the tool with the Mac tests",
+        )
+        self.assertIn(
+            '"$TOOL" no-such-verb',
+            script,
+            "the Mac test run must launch the built tool once, with a command "
+            "that is refused before any socket or device is touched",
+        )
+        self.assertIn("unknown_verb", script)
+        self.assertIn(
+            'kill -TERM "$SERVE_PID"',
+            script,
+            "the Mac test run must stop a real daemon with a signal: only a "
+            "real process shows whether the signal path releases and exits",
+        )
+        self.assertIn(
+            "DH_AGENT_SOCKET_DIRECTORY",
+            script,
+            "the real daemon must use a private directory, not the user's",
+        )
+
     def test_live_boundary_also_builds_and_tests_on_the_mac_host(self) -> None:
         media = target_block("DeviceHubPrivateMediaMac")
         live = target_block("DeviceHubLiveMac")

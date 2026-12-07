@@ -34,6 +34,9 @@ DeviceHubApp
 - `DeviceHubAgent` is the pure core of the planned Mac controller described
   in [Agent control](AgentControl.md). It depends on `DeviceHubCore` and
   `DeviceHubClient` only, and the app does not link it.
+- `DeviceHubAgentShell` is the controller's Unix socket and command line.
+  The `dh-agent` macOS tool target in `project.yml` is a thin `main` around
+  it. The app does not link either.
 
 The app and every package hard-target iOS/iPadOS 27.0. There are no legacy
 transport modes; any availability check must protect a specific API introduced

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds Sources/DeviceHubLive for macOS and runs its tests on this Mac.
+# Builds Sources/DeviceHubLive and the dh-agent tool for macOS, runs the
+# boundary tests on this Mac, and launches the tool once.
 # No simulator and no device are involved.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -60,4 +61,55 @@ if ! python3 "$ROOT/BuildSupport/guarded_process.py" \
   exit 126
 fi
 
-exit "$TEST_STATUS"
+if (( TEST_STATUS != 0 )); then
+  exit "$TEST_STATUS"
+fi
+
+# Launch the built tool. This command line is refused before any socket or
+# device is touched, so it proves that the tool links and starts.
+TOOL="$DERIVED_DATA_PATH/Build/Products/Debug/dh-agent"
+set +e
+TOOL_OUTPUT="$("$TOOL" no-such-verb)"
+TOOL_STATUS=$?
+set -e
+if (( TOOL_STATUS != 1 )) || [[ "$TOOL_OUTPUT" != *'"unknown_verb"'* ]]; then
+  echo "dh-agent did not refuse an unknown verb as expected (exit $TOOL_STATUS)." >&2
+  exit 1
+fi
+
+# Run a real daemon in a private directory and stop it with SIGTERM. It has
+# no pairing, so it cannot reach a device. It must exit cleanly, print one
+# success line, and remove its socket.
+SOCKET_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/dh-agent-check.XXXXXX")"
+export DH_AGENT_SOCKET_DIRECTORY="$SOCKET_DIRECTORY"
+"$TOOL" serve >"$RUN_DIRECTORY/serve.out" &
+SERVE_PID=$!
+SERVE_READY=0
+for _ in $(seq 1 100); do
+  if "$TOOL" status --device synthetic >/dev/null 2>&1; then
+    SERVE_READY=1
+    break
+  fi
+  sleep 0.1
+done
+if (( SERVE_READY == 1 )); then
+  kill -TERM "$SERVE_PID"
+else
+  kill -KILL "$SERVE_PID" 2>/dev/null || true
+fi
+set +e
+wait "$SERVE_PID"
+SERVE_STATUS=$?
+set -e
+SERVE_OUTPUT="$(<"$RUN_DIRECTORY/serve.out")"
+SOCKET_LEFT=0
+[[ -e "$SOCKET_DIRECTORY/agent.sock" ]] && SOCKET_LEFT=1
+rm -f "$SOCKET_DIRECTORY/agent.sock" "$SOCKET_DIRECTORY/agent.lock"
+rmdir "$SOCKET_DIRECTORY"
+if (( SERVE_READY != 1 || SERVE_STATUS != 0 || SOCKET_LEFT != 0 )) \
+  || [[ "$SERVE_OUTPUT" != '{"ok":true}' ]]; then
+  echo "dh-agent serve did not start, or did not stop cleanly on SIGTERM" \
+    "(ready $SERVE_READY, exit $SERVE_STATUS, socket left $SOCKET_LEFT)." >&2
+  exit 1
+fi
+echo "dh-agent launch and signal checks passed."
