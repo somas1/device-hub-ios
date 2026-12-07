@@ -56,6 +56,51 @@ class ProjectLinkageTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode == 0, expected, result.stderr)
 
+    def test_protocol_xcframework_has_a_macos_slice_at_the_package_floor(self) -> None:
+        package = (REPOSITORY_ROOT / "Packages/DeviceHubKit/Package.swift").read_text(
+            encoding="utf-8"
+        )
+        tools = (REPOSITORY_ROOT / "mise.toml").read_text(encoding="utf-8")
+        build_xcframework = (REPOSITORY_ROOT / "Scripts/build-protocol-xcframework.sh").read_text(
+            encoding="utf-8"
+        )
+        verify_xcframework = (REPOSITORY_ROOT / "Scripts/verify-protocol-xcframework.sh").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn(".macOS(.v26)", package, "SwiftPM must keep macOS 26 as the host floor")
+        self.assertIn(
+            '"aarch64-apple-darwin"',
+            tools,
+            "mise must install the Rust macOS target explicitly",
+        )
+        self.assertIn(
+            'readonly MACOS_DEPLOYMENT_TARGET="26.0"',
+            build_xcframework,
+            "the macOS slice must target the SwiftPM macOS floor",
+        )
+        self.assertIn('readonly MACOS_TARGET="aarch64-apple-darwin"', build_xcframework)
+        self.assertEqual(
+            3,
+            build_xcframework.count('-headers "$HEADER_DIRECTORY"'),
+            "the XCFramework must package device, simulator, and macOS slices",
+        )
+        self.assertIn(
+            'readonly MACOS_SLICE="$XCFRAMEWORK/macos-arm64"',
+            verify_xcframework,
+            "the verifier must require the macOS slice",
+        )
+        self.assertIn(
+            'readonly EXPECTED_MACOS_MINIMUM="26.0"',
+            verify_xcframework,
+            "the verifier must require macOS 26.0",
+        )
+        self.assertIn(
+            "-mmacosx-version-min=",
+            verify_xcframework,
+            "the verifier must link the smoke test against the macOS slice",
+        )
+
     def test_ios_deployment_floor_is_270_and_sdk_stays_271(self) -> None:
         project = PROJECT_SPECIFICATION.read_text(encoding="utf-8")
         package = (REPOSITORY_ROOT / "Packages/DeviceHubKit/Package.swift").read_text(

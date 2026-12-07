@@ -15,8 +15,10 @@ readonly SMOKE_SOURCE="$REPOSITORY_ROOT/Rust/DeviceHubFFI/tests/ffi_smoke.c"
 readonly XCFRAMEWORK="${1:-$REPOSITORY_ROOT/Rust/Artifacts/DeviceHubFFI.xcframework}"
 readonly DEVICE_SLICE="$XCFRAMEWORK/ios-arm64"
 readonly SIMULATOR_SLICE="$XCFRAMEWORK/ios-arm64-simulator"
+readonly MACOS_SLICE="$XCFRAMEWORK/macos-arm64"
 readonly LIBRARY_NAME="libdevice_hub_ffi.a"
 readonly EXPECTED_MINIMUM="27.0"
+readonly EXPECTED_MACOS_MINIMUM="26.0"
 
 if [[ ! -d "$XCFRAMEWORK" ]]; then
   echo "error: XCFramework does not exist: $XCFRAMEWORK" >&2
@@ -27,7 +29,7 @@ if ! /usr/bin/plutil -lint "$XCFRAMEWORK/Info.plist" >/dev/null; then
   exit 1
 fi
 
-for slice in "$DEVICE_SLICE" "$SIMULATOR_SLICE"; do
+for slice in "$DEVICE_SLICE" "$SIMULATOR_SLICE" "$MACOS_SLICE"; do
   if [[ ! -s "$slice/$LIBRARY_NAME" ]]; then
     echo "error: missing static library: $slice/$LIBRARY_NAME" >&2
     exit 1
@@ -48,11 +50,12 @@ verify_slice() {
   local minimum_flag="$2"
   local expected_platform="$3"
   local library="$4"
+  local expected_minimum="${5:-$EXPECTED_MINIMUM}"
   local executable="$temporary_directory/smoke-$sdk"
 
   /usr/bin/xcrun --sdk "$sdk" clang \
     -arch arm64 \
-    "$minimum_flag$EXPECTED_MINIMUM" \
+    "$minimum_flag$expected_minimum" \
     -Wl,-fatal_warnings \
     -Wall \
     -Wextra \
@@ -80,7 +83,7 @@ verify_slice() {
     found && $1 == "minos" { print $2; exit }
   ' <<<"$build_commands")"
 
-  if [[ "$platform" != "$expected_platform" || "$minimum" != "$EXPECTED_MINIMUM" ]]; then
+  if [[ "$platform" != "$expected_platform" || "$minimum" != "$expected_minimum" ]]; then
     echo "error: $sdk slice has platform=$platform minos=$minimum" >&2
     exit 1
   fi
@@ -96,6 +99,12 @@ verify_slice \
   -mios-simulator-version-min= \
   7 \
   "$SIMULATOR_SLICE/$LIBRARY_NAME"
+verify_slice \
+  macosx \
+  -mmacosx-version-min= \
+  1 \
+  "$MACOS_SLICE/$LIBRARY_NAME" \
+  "$EXPECTED_MACOS_MINIMUM"
 
 /usr/bin/xcrun --sdk iphonesimulator clang \
   -arch arm64 \
@@ -107,4 +116,4 @@ verify_slice \
   -I "$SOURCE_HEADERS" \
   "$SMOKE_SOURCE"
 
-echo "Verified Device Hub XCFramework: arm64 iOS 27.0 + arm64 Simulator 27.0."
+echo "Verified Device Hub XCFramework: arm64 iOS 27.0 + arm64 Simulator 27.0 + arm64 macOS 26.0."

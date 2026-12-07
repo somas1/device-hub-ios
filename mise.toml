@@ -2,7 +2,7 @@ min_version = "2026.7.12"
 
 [tools]
 python = "3.14.6"
-rust = { version = "1.95.0", profile = "minimal", components = ["clippy", "rustfmt"], targets = ["aarch64-apple-ios", "aarch64-apple-ios-sim"] }
+rust = { version = "1.95.0", profile = "minimal", components = ["clippy", "rustfmt"], targets = ["aarch64-apple-ios", "aarch64-apple-ios-sim", "aarch64-apple-darwin"] }
 periphery = "3.7.4"
 ripgrep = "15.2.0"
 shellcheck = "0.11.0"
