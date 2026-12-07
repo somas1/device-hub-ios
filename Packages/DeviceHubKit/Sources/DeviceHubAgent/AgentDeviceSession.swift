@@ -1,0 +1,168 @@
+import DeviceHubClient
+import DeviceHubCore
+import Foundation
+
+/// Owns at most one session for one device and decides what may be sent.
+///
+/// The rules are the app's: input is sent only while `RemoteSessionState`
+/// accepts it for the current connection generation. A refused request is
+/// never queued, so nothing is replayed after a reconnect. Every way a
+/// session closes sends the release-all barrier first and then disconnects.
+public actor AgentDeviceSession {
+    private struct Open {
+        let observer: Task<Void, Never>
+        let session: DeviceSession
+        var state: RemoteSessionState
+    }
+
+    /// Any ordinary input command; `acceptsInput` depends on the session
+    /// state, not on which input it is asked about.
+    private static let probe = DeviceCommand.tap(TargetPixelPoint(x: 0, y: 0))
+
+    private let connect: @Sendable (DeviceID) async throws -> DeviceSession
+    private let deviceID: DeviceID
+    private let now: @Sendable () -> Date
+
+    private var closing: Task<Void, Never>?
+    private var isStarting = false
+    private var open: Open?
+
+    public init(
+        deviceID: DeviceID,
+        connect: @escaping @Sendable (DeviceID) async throws -> DeviceSession,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.connect = connect
+        self.deviceID = deviceID
+        self.now = now
+    }
+
+    /// Opens the session. Refused while one is open or opening.
+    public func start() async throws {
+        guard open == nil, !isStarting else {
+            throw AgentError(.alreadyConnected)
+        }
+        isStarting = true
+        defer { isStarting = false }
+        // An earlier session finishes its teardown before a new one opens.
+        await closing?.value
+
+        let session: DeviceSession
+        do {
+            session = try await connect(deviceID)
+        } catch {
+            throw AgentError(.connectionFailed)
+        }
+        let observer = Task { [weak self] in
+            do {
+                for try await update in session.events {
+                    await self?.apply(update, from: session.id)
+                }
+            } catch {
+                // A failed stream is an ended session; the cause stays in
+                // the transport's own diagnostics.
+            }
+            await self?.close(session.id)
+        }
+        open = Open(
+            observer: observer,
+            session: session,
+            state: RemoteSessionState(
+                deviceID: deviceID,
+                generation: SessionGeneration(rawValue: session.id.rawValue)
+            )
+        )
+    }
+
+    public func status() -> AgentDeviceStatus {
+        guard let state = open?.state else {
+            return AgentDeviceStatus(
+                phase: .disconnected,
+                inputEnabled: false,
+                frameAgeMilliseconds: nil
+            )
+        }
+        let time = now()
+        var frameAge: Int?
+        if case let .videoFrame(frame) = state.latestScreen {
+            frameAge = max(
+                0,
+                Int((time.timeIntervalSince(frame.receivedAt) * 1000).rounded())
+            )
+        }
+        return AgentDeviceStatus(
+            phase: state.connection == .connected ? .connected : .connecting,
+            inputEnabled: Self.acceptsInput(Self.probe, state: state, at: time),
+            frameAgeMilliseconds: frameAge
+        )
+    }
+
+    /// Sends one input command, or refuses it. Never waits for readiness.
+    public func send(_ command: DeviceCommand) async throws {
+        guard let open else {
+            throw AgentError(.notConnected)
+        }
+        guard Self.acceptsInput(command, state: open.state, at: now()) else {
+            throw AgentError(.notReady)
+        }
+        do {
+            try await open.session.command(command)
+        } catch {
+            throw AgentError(.sendFailed)
+        }
+    }
+
+    /// Releases everything this session may be holding. Allowed whenever a
+    /// session is open, including while ordinary input is refused.
+    public func release() async throws {
+        guard let open else {
+            throw AgentError(.notConnected)
+        }
+        do {
+            try await open.session.command(.releaseAllInput)
+        } catch {
+            throw AgentError(.releaseFailed)
+        }
+    }
+
+    /// Releases input, then disconnects. Safe to call more than once.
+    public func stop() async {
+        await close(open?.session.id)
+    }
+
+    private static func acceptsInput(
+        _ command: DeviceCommand,
+        state: RemoteSessionState,
+        at time: Date
+    ) -> Bool {
+        state.acceptsInput(
+            SessionCommand(generation: state.generation, command: command),
+            at: time
+        )
+    }
+
+    private func apply(_ update: SessionUpdate, from id: DeviceSessionID) async {
+        guard open?.session.id == id else {
+            return
+        }
+        open?.state.apply(update)
+        if case .ended = open?.state.connection {
+            await close(id)
+        }
+    }
+
+    private func close(_ id: DeviceSessionID?) async {
+        if let current = open, current.session.id == id {
+            open = nil
+            current.observer.cancel()
+            closing = Task { [previous = closing] in
+                await previous?.value
+                // Best effort: an ended transport refuses the barrier, and
+                // disconnecting is still required.
+                try? await current.session.command(.releaseAllInput)
+                try? await current.session.disconnect()
+            }
+        }
+        await closing?.value
+    }
+}
