@@ -160,6 +160,7 @@ services, display transport, and HID input.
 More documentation:
 
 - [Architecture](Docs/Architecture.md)
+- [Agent control](Docs/AgentControl.md) (proposed)
 - [Product](Docs/Product.md)
 - [Protocol and security](Docs/ProtocolSecurity.md)
 - [Design system](Docs/Design.md)

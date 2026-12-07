@@ -1,0 +1,325 @@
+# Agent control
+
+Status: **proposed**. Nothing in this document is implemented yet. It records
+the design that the following pull requests build, one topic at a time.
+
+## Goal
+
+Let an AI coding agent operate a paired iPad or iPhone the way a person does
+through the Device Hub app: look at the screen, touch it, type, and press
+hardware buttons. The agent gets a small set of verbs (`screenshot`, `tap`,
+`swipe`, `drag`, `type`, `key`, `button`, `release`) from a headless
+controller that runs on a Mac.
+
+Nothing is plugged into the target, and nothing is installed on it. The
+controller uses the same pairing, tunnel, display, and HID path the app
+already uses, so the target stays on its normal network.
+
+### Not in the first version
+
+- An accessibility or element tree. The agent works from pixels.
+- Audio, clipboard, file transfer, or app installation.
+- Controlling a device from another machine over the network.
+- Any change to the behavior of the existing iOS and iPadOS app.
+
+## Decisions
+
+| Question | Decision |
+| --- | --- |
+| Where does the controller run? | On macOS, as a command-line tool named `dh-agent`. |
+| Which language? | Swift, linking `DeviceHubKit` and the `device-hub-ffi` Rust library. |
+| How do commands reach a session? | A per-user daemon (`dh-agent serve`) holds the sessions. The CLI and the MCP server are clients of it over a Unix socket. |
+| What does the CLI print? | One JSON object per command on standard output. |
+| How do agents call it? | A stdio MCP server (`dh-agent mcp`) with one tool per verb. |
+| Which coordinates does an agent use? | Pixels of the screenshot it was last given. |
+
+### Why macOS
+
+Coding agents already run on the developer's Mac, and a Mac can stay awake
+and keep a session open. Running the controller inside the iOS app would put
+it behind app lifecycle limits and would need a network listener on the
+device to reach it.
+
+### Why Swift and not a Rust-only tool
+
+The Rust crate owns pairing, tunnels, service discovery, display transport,
+and HID. Swift owns everything around it that the controller also needs:
+
+- Bonjour browsing, resolution, and TXT validation;
+- the Keychain pairing store and its crash-safe provisional records;
+- HEVC decoding through VideoToolbox;
+- the display-turn and touch-mapping rules in `DeviceHubCore`;
+- the keyboard map, including the modifier ordering for shifted keys.
+
+A Rust-only tool would have to write all of that a second time and keep two
+copies in step. A Swift executable reuses the tested code instead.
+
+### What already works on macOS, and what does not
+
+Read from the tree at the time of writing:
+
+- `Packages/DeviceHubKit` already declares macOS as a platform, and
+  `mise run test:swift` runs the package tests on the Mac host.
+- `mise run test:rust` already builds and tests `device-hub-ffi` for the host.
+- `Rust/Artifacts/DeviceHubFFI.xcframework` has only iOS device and simulator
+  slices. A macOS slice (`aarch64-apple-darwin`) has to be added.
+- `Sources/DeviceHubLive`, the Swift side of the C boundary, is an iOS-only
+  target in `project.yml`. Two of its files import UIKit (the device-name
+  reader and the installed-app reporter); the controller needs neither.
+- `Sources/DeviceHubPrivateMedia` is iOS-only. The session path treats it as
+  optional, and the controller will not use it: video arrives as complete
+  HEVC access units from Rust and is decoded by `DeviceHubMedia`.
+
+## Shape
+
+```text
+agent (Claude Code, Codex, a script)
+│
+├── dh-agent mcp            stdio MCP server, one tool per verb
+└── dh-agent <verb>         CLI, one JSON object per command
+        │  Unix socket, owner-only, one JSON line each way
+        ▼
+    dh-agent serve          one daemon per user
+    ├── DeviceHubAgent      pure core: requests, coordinates, typing plan,
+    │                       gating, allowlist, rate limit, action log
+    └── session per device
+        └── DeviceHubClient → DeviceHubTransport → DeviceHubLive → DeviceHubFFI
+```
+
+- **`DeviceHubAgent`** is a new target in `Packages/DeviceHubKit`. It holds
+  every decision as pure values and functions, so `mise run test:swift`
+  covers it without a device. It depends on `DeviceHubCore` and
+  `DeviceHubClient` only, and receives a `DeviceHubClient` like any feature.
+  It never sees pair records, addresses, packets, or codec buffers.
+- **`dh-agent`** is a macOS tool target in `project.yml`. It is the thin
+  shell: argument parsing, the socket, signals, files, and composition of the
+  live client. It links the macOS slice of the XCFramework.
+- The existing layering rule holds: the pure core does not know the shell.
+
+### Why a daemon
+
+Opening a session means pair-verify, two TLS layers, a userspace tunnel,
+service discovery, and a first frame. That takes seconds, and an agent sends
+many small actions. A long-lived owner also gives held input one place to be
+released from, and gives "one controller per device" one place to be
+enforced. A CLI that opened a session per command could do neither.
+
+## Commands
+
+Every command prints exactly one JSON object and exits `0` on success. On
+failure it prints `{"ok": false, "error": {"code": …, "message": …}}` and
+exits non-zero. Error codes are a fixed list; messages never contain typed
+text, screen contents, or addresses.
+
+| Command | Effect |
+| --- | --- |
+| `dh-agent serve` | Run the daemon in the foreground until signalled or idle. |
+| `dh-agent devices` | List paired devices and whether each is reachable and allowed. |
+| `dh-agent pair` | Run one explicit pairing attempt and show the code to enter on the target. |
+| `dh-agent status [--device ID]` | Report session phase and whether input is enabled. |
+| `dh-agent screenshot [--max-width N]` | Write the current upright image as a PNG and report its path, width, height, and orientation. |
+| `dh-agent tap X Y` | Touch down, then up, at one point. |
+| `dh-agent swipe X1 Y1 X2 Y2 [--ms N]` | Touch down, move along a line, then up. |
+| `dh-agent drag X1 Y1 X2 Y2 [--ms N] [--hold-ms N]` | As `swipe`, with a hold before moving. |
+| `dh-agent type TEXT` | Type text as key taps. |
+| `dh-agent key NAME [--mods cmd,shift,…]` | Tap one named key with modifiers. |
+| `dh-agent button NAME` | Tap `home`, `lock`, `siri`, `volume-up`, `volume-down`, or `mute`. |
+| `dh-agent release` | Release every key, touch, and button this controller may be holding. |
+| `dh-agent mcp` | Serve the same verbs as MCP tools on standard input and output. |
+
+`--device ID` selects a target on every verb. It may be omitted when exactly
+one allowed device is connected.
+
+### Socket protocol
+
+The daemon listens on a Unix stream socket inside a directory that only the
+owner can enter (mode `0700`); the socket itself is mode `0600`. The daemon
+also checks that the connecting process has the same user ID. There is no
+TCP listener.
+
+A client sends one line of JSON and reads one line of JSON:
+
+```json
+{"v": 1, "verb": "tap", "device": "…", "x": 512, "y": 384}
+{"ok": true}
+```
+
+A request with an unknown version, verb, or field is refused. Requests for
+one device run strictly one after another.
+
+### MCP tools
+
+`dh-agent mcp` speaks JSON-RPC 2.0 over standard input and output and
+implements `initialize`, `tools/list`, and `tools/call`. It is a client of
+the daemon, exactly like the CLI. The tool names and inputs are:
+
+| Tool | Input |
+| --- | --- |
+| `devices` | none |
+| `status` | `device?` |
+| `screenshot` | `device?`, `max_width?` (integer) |
+| `tap` | `device?`, `x`, `y` (integers) |
+| `swipe` | `device?`, `x1`, `y1`, `x2`, `y2`, `duration_ms?` |
+| `drag` | `device?`, `x1`, `y1`, `x2`, `y2`, `duration_ms?`, `hold_ms?` |
+| `type` | `device?`, `text` (string) |
+| `key` | `device?`, `name` (string), `modifiers?` (array of `cmd`, `ctrl`, `opt`, `shift`) |
+| `button` | `device?`, `name` (one of the six button names) |
+| `release` | `device?` |
+
+`screenshot` returns the image as MCP image content plus its width, height,
+and orientation as text. Pairing is deliberately not an MCP tool: it needs a
+person at the target to type a code, so it stays a CLI command.
+
+The three MCP methods are small enough to implement directly; the design
+adds no MCP library dependency.
+
+## Screenshots
+
+The screenshot is the newest decoded frame of the live session, turned
+upright with the frame's display turn and encoded as PNG. A frame that is
+still current may be old, because a target sends no new frames while its
+screen does not change; the result includes the frame's age.
+
+The standalone screenshot operation in the Rust library opens its own
+session, so it is not used while a control session is open.
+
+`--max-width` scales the image down for models with a size limit. The result
+reports the size of the image actually written.
+
+Images are written to an owner-only directory, replaced by the next
+screenshot of the same device, and deleted when the daemon exits. They are
+never logged.
+
+## Coordinates
+
+An agent names a point in the pixels of the screenshot it was last given:
+`(0, 0)` is the top-left corner of that image, as the model sees it.
+
+The daemon remembers the size and orientation of the last screenshot it
+returned for each device and maps a point with the existing
+`RemoteCoordinateMapper`, using that image as the viewport. This is the same
+transform the app applies to a finger, so the portrait quarter-turn and the
+four orientations behave identically.
+
+Two rules differ from a finger on glass:
+
+- A point outside the image is refused, not clamped to the nearest edge.
+- If the target's orientation or size has changed since that screenshot, the
+  touch is refused with `stale_screenshot`. The agent takes a new screenshot
+  and decides again. Before any screenshot, touches are refused.
+
+## Keyboard
+
+`type` covers the characters of the US layout that `NativeKeyboardMap`
+already translates. The whole string is checked first; if any character has
+no mapping, nothing is sent. Each character is one key tap, and a tap with
+modifiers uses the existing ordering (modifiers alone, then with the key,
+then alone again), because a target can otherwise read the key unmodified.
+
+`key` taps one named key (`return`, `escape`, `tab`, `delete`, `space`, the
+four arrows, or a single character) with optional modifiers.
+
+Other layouts and text input through the pasteboard are open questions.
+
+## Pairing and identity
+
+The controller is its own controller, not a copy of an app install. It has
+its own identity and its own pairing records, stored in the Mac login
+Keychain under a service name that is distinct from the app's. Pairing with
+the controller does not change an existing pairing with the app.
+
+`dh-agent pair` is always an explicit command run by a person. The
+controller never starts pairing on its own, and an authentication failure
+never falls back into pairing. These are the app's existing rules.
+
+## Safety model
+
+The controller sends real input to a real device. It fails closed.
+
+- **Readiness.** Input is sent only while the session, a decoded frame, and
+  input readiness all belong to the same connection generation. This is the
+  app's existing gate.
+- **No replay.** A request that arrives while a session is not ready is
+  refused. Nothing is queued across a reconnect.
+- **Release.** `release` runs when the daemon exits normally, on `SIGINT` and
+  `SIGTERM`, when a session ends, and after an idle timeout. A process that
+  is killed outright cannot run it; the session's transport then closes, and
+  the Rust worker's own cleanup applies. A successful release is not proof
+  that the target physically let go.
+- **One controller per device.** One daemon runs per user, and it holds at
+  most one session per device. A second daemon refuses to start. If another
+  host already owns the target's media session, the controller reports the
+  device as busy and does not stop that session.
+- **Allowlist.** The daemon acts only on devices named in an owner-only
+  allowlist file. An empty or missing allowlist allows nothing.
+- **Rate limit.** Actions per device are limited per second.
+- **Action log.** The log records the time, the verb, and coordinates. It
+  never records typed text, key names, screenshots, or screen contents.
+- **Local trust boundary.** Any process running as the same user can use the
+  socket. The controller does not defend against other software in the same
+  account; it does keep other users and the network out.
+- **Screen contents.** A screenshot given to an agent leaves the Mac if the
+  agent's model runs elsewhere. That choice belongs to the person running
+  the agent.
+
+The existing rules in [Protocol security](ProtocolSecurity.md) apply
+unchanged, including what is never persisted and what diagnostics may hold.
+
+## Testing
+
+- The pure core is tested with Swift Testing against a test
+  `DeviceHubClient`: request decoding, coordinate mapping in all four
+  orientations, the typing plan, gating, no-replay, release on every exit
+  path, the allowlist, the rate limit, and the action log's contents.
+- The socket and the MCP server are tested against a stub daemon in a
+  temporary directory, including malformed input, a wrong user, and an
+  unknown version.
+- The Rust suite must pass unchanged on the new macOS target.
+- The iOS app's tests, snapshots, and build must be unaffected.
+- Fixtures are synthetic. No test needs a device.
+
+Whether an input actually landed can only be observed on a real device. That
+acceptance is separate from these tests and needs the device owner's
+explicit approval each time.
+
+## Order of work
+
+1. This document.
+2. A macOS slice of the `device-hub-ffi` XCFramework.
+3. macOS support for the Swift side of the C boundary, with UIKit-only files
+   left out of the tool.
+4. `dh-agent pair` and `dh-agent serve`.
+5. The verbs: `screenshot`, then touch, keyboard, and button with `release`.
+6. `dh-agent mcp`, with setup instructions for Claude Code and Codex.
+7. The allowlist, action log, and rate limit.
+
+Each step is one reviewable pull request with its tests and documentation.
+
+## Alternatives considered
+
+- **A Rust-only CLI.** Rejected: it would duplicate the Swift discovery,
+  Keychain, decoding, geometry, and keyboard code.
+- **No daemon; one session per command.** Rejected: seconds of setup per
+  action, and no owner for held input between commands.
+- **An HTTP or TCP server.** Rejected: it would expose device control to the
+  network for no benefit to a local agent.
+- **Normalized coordinates in the API.** Rejected: models report positions
+  in the pixels of the image they were shown, and converting in the client
+  invites mistakes after a rotation.
+- **An MCP library.** Rejected for now: three methods do not justify a new
+  dependency.
+
+## Open questions
+
+- Does a target accept the app and the controller at the same time, and if
+  not, which session loses?
+- Does an unsigned command-line tool get the Keychain behavior the pairing
+  store expects on macOS, or does the store need a macOS-specific
+  accessibility setting?
+- Can the controller tell that the target is locked, so input can be refused
+  then unless explicitly allowed?
+- How fast and how reliable is typing long text, and how do other keyboard
+  layouts behave?
+- Is an element tree reachable over the developer tunnel without an app on
+  the target?
+- Does the same path work unchanged on iPhone?
