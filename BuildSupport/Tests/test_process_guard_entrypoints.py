@@ -22,6 +22,7 @@ HEAVY_ENTRYPOINTS = (
     ROOT / "Scripts" / "test-app.sh",
     ROOT / "Scripts" / "test-core.sh",
     ROOT / "Scripts" / "test-live-ios.sh",
+    ROOT / "Scripts" / "test-live-macos.sh",
     ROOT / "Scripts" / "test-rust.sh",
     ROOT / "Scripts" / "verify-protocol-xcframework.sh",
 )

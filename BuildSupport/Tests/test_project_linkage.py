@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -99,6 +100,85 @@ class ProjectLinkageTests(unittest.TestCase):
             "-mmacosx-version-min=",
             verify_xcframework,
             "the verifier must link the smoke test against the macOS slice",
+        )
+
+    def test_live_boundary_also_builds_and_tests_on_the_mac_host(self) -> None:
+        media = target_block("DeviceHubPrivateMediaMac")
+        live = target_block("DeviceHubLiveMac")
+        tests = target_block("DeviceHubLiveMacTests")
+        script_path = REPOSITORY_ROOT / "Scripts/test-live-macos.sh"
+        self.assertTrue(script_path.is_file(), "missing Scripts/test-live-macos.sh")
+        script = script_path.read_text(encoding="utf-8")
+        tasks = tomllib.loads((REPOSITORY_ROOT / "mise.toml").read_text(encoding="utf-8"))["tasks"]
+
+        for name, block in (
+            ("DeviceHubPrivateMediaMac", media),
+            ("DeviceHubLiveMac", live),
+            ("DeviceHubLiveMacTests", tests),
+        ):
+            with self.subTest(target=name):
+                self.assertIn("platform: macOS", block)
+                self.assertIn(
+                    'deploymentTarget: "26.0"',
+                    block,
+                    "Mac targets must use the SwiftPM and XCFramework macOS floor",
+                )
+        for name in (
+            "DeviceHubPrivateMedia",
+            "DeviceHubLive",
+            "DeviceHub",
+            "DeviceHubLiveTests",
+        ):
+            with self.subTest(target=name):
+                self.assertIn(
+                    "platform: iOS",
+                    target_block(name),
+                    "the Mac build must not change the iOS targets",
+                )
+
+        self.assertIn("type: library.static", live)
+        self.assertIn("- path: Sources/DeviceHubLive", live)
+        self.assertIn("PRODUCT_MODULE_NAME: DeviceHubLive", live)
+        self.assertIn("PRODUCT_MODULE_NAME: DeviceHubPrivateMedia", media)
+        self.assertIn(
+            "- DeviceHubInstalledAppReporter.swift",
+            live,
+            "the installation reporter is an iOS app feature and stays out "
+            "of the Mac build",
+        )
+        self.assertIn(
+            "- framework: Rust/Artifacts/DeviceHubFFI.xcframework\n"
+            "        embed: false\n"
+            "        link: false",
+            live,
+            "the Mac static library must stay compile-only, like the iOS one",
+        )
+        self.assertIn("- path: Tests/DeviceHubLiveTests", tests)
+        self.assertIn(
+            "- framework: Rust/Artifacts/DeviceHubFFI.xcframework\n"
+            "        embed: false\n"
+            "        link: true",
+            tests,
+            "the Mac test bundle is the final binary that links the Rust "
+            "macOS slice",
+        )
+
+        self.assertIn("-scheme DeviceHubLiveMac", script)
+        self.assertIn("platform=macOS", script)
+        self.assertIn("devicehub_check_xcode_toolchain", script)
+        self.assertIn("BuildSupport/xcodebuild_test_output.sh", script)
+        self.assertNotIn("simctl", script, "host tests must not touch simulators")
+        self.assertEqual("Scripts/test-live-macos.sh", tasks["test:live-macos"]["run"])
+        complete = [
+            step["task"]
+            for step in tasks["test"]["run"]
+            if isinstance(step, dict) and "task" in step
+        ]
+        self.assertEqual(1, complete.count("test:live-macos"))
+        self.assertLess(
+            complete.index("protocol:build"),
+            complete.index("test:live-macos"),
+            "the Mac tests link the packaged Rust slice, so it is built first",
         )
 
     def test_ios_deployment_floor_is_270_and_sdk_stays_271(self) -> None:
