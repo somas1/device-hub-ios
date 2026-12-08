@@ -26,6 +26,35 @@ public struct AgentSocketLocation: Sendable {
         self.directory = directory
     }
 
+    /// Creates the owner-only directory if needed and takes its lock.
+    ///
+    /// The lock is held until the returned descriptor is closed, and the
+    /// system frees it if the process dies. The daemon and a pairing attempt
+    /// both take it, so the two never run together.
+    func takeLock() throws -> Int32 {
+        let path = directory.path(percentEncoded: false)
+        mkdir(path, 0o700)
+        var info = stat()
+        guard
+            lstat(path, &info) == 0,
+            info.st_mode & S_IFMT == S_IFDIR,
+            info.st_uid == getuid(),
+            info.st_mode & 0o077 == 0
+        else {
+            throw AgentError(.socketUnavailable)
+        }
+
+        let lock = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard lock >= 0 else {
+            throw AgentError(.socketUnavailable)
+        }
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+            close(lock)
+            throw AgentError(.daemonRunning)
+        }
+        return lock
+    }
+
     /// Calls `connect` or `bind` with this location's socket address.
     func withAddress(
         _ body: (UnsafePointer<sockaddr>, socklen_t) -> Int32
@@ -62,28 +91,9 @@ public final class AgentSocketServer: Sendable {
         allowedUser: uid_t = getuid(),
         handler: @escaping @Sendable (Data) async -> Data
     ) throws {
-        let directory = location.directory.path(percentEncoded: false)
         // Fails if the path is too long, before anything is created.
         _ = try location.withAddress { _, _ in 0 }
-        mkdir(directory, 0o700)
-        var info = stat()
-        guard
-            lstat(directory, &info) == 0,
-            info.st_mode & S_IFMT == S_IFDIR,
-            info.st_uid == getuid(),
-            info.st_mode & 0o077 == 0
-        else {
-            throw AgentError(.socketUnavailable)
-        }
-
-        let lock = open(location.lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard lock >= 0 else {
-            throw AgentError(.socketUnavailable)
-        }
-        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
-            close(lock)
-            throw AgentError(.daemonRunning)
-        }
+        let lock = try location.takeLock()
 
         // Holding the lock proves no daemon is using an existing socket file.
         let socketPath = location.socketPath

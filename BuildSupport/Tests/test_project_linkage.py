@@ -113,6 +113,20 @@ class ProjectLinkageTests(unittest.TestCase):
         self.assertIn("- path: Sources/DeviceHubAgentTool", tool)
         self.assertIn("product: DeviceHubAgentShell", tool)
         self.assertIn(
+            "- target: DeviceHubLiveMac",
+            tool,
+            "the tool composes the live client, so it links the Mac build of "
+            "the native boundary",
+        )
+        self.assertIn("- target: DeviceHubPrivateMediaMac", tool)
+        self.assertRegex(
+            tool,
+            r"- framework: Rust/Artifacts/DeviceHubFFI\.xcframework\n"
+            r"\s+embed: false\n\s+link: true",
+            "the tool is a final binary: it links the Rust library itself",
+        )
+        self.assertIn("product: DeviceHubTransport", tool)
+        self.assertIn(
             "        dh-agent: all\n",
             project,
             "the DeviceHubLiveMac scheme must build the tool with the Mac tests",

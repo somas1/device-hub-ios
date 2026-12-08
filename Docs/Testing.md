@@ -46,8 +46,13 @@ The same run builds the `dh-agent` tool and runs the real process twice:
   socket or a device;
 - once as a daemon in a private temporary directory, which the script stops
   with `SIGTERM`. The daemon must exit with status `0`, print one success
-  line, and remove its socket. It has no pairing, so it cannot reach a
-  device. Only a real process can show that the signal path works.
+  line, and remove its socket. Only a real process can show that the
+  signal path works. The script sends it no `connect`, so it reads no stored
+  pairing and reaches no device.
+
+The script never runs `dh-agent pair`: pairing advertises on the network and
+writes to the login Keychain. The package tests drive it with a test
+transport instead.
 
 The rest of the tool's behaviour is tested in the package
 (`DeviceHubAgentTests` and `DeviceHubAgentShellTests`, part of

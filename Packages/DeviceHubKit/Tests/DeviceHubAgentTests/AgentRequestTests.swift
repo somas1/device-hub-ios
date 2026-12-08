@@ -99,4 +99,46 @@ struct AgentRequestTests {
 
         #expect(messages.count == AgentErrorCode.allCases.count)
     }
+
+    @Test
+    func aFailureMayNameTheTransportReasonInTheSameFixedVocabulary() {
+        #expect(
+            text(
+                AgentReply.failure(
+                    AgentError(.pairingFailed, reason: .incorrectPairingCode)
+                ).line
+            )
+                == "{\"error\":{\"code\":\"pairing_failed\",\"message\":\"Pairing did not complete.\",\"reason\":\"incorrect_pairing_code\"},\"ok\":false}\n"
+        )
+    }
+
+    @Test
+    func pairingStepsAreEventLinesAndThePairedDeviceIsTheResult() throws {
+        let code = try #require(PairingCode("654321"))
+
+        #expect(text(AgentReply.pairing(.advertising).line) == "{\"event\":\"advertising\"}\n")
+        #expect(
+            text(AgentReply.pairing(.waitingForCodeEntry(code: code)).line)
+                == "{\"code\":\"654321\",\"event\":\"code\"}\n"
+        )
+        #expect(text(AgentReply.pairing(.saving).line) == "{\"event\":\"saving\"}\n")
+        #expect(
+            text(
+                AgentReply.pairing(
+                    .paired(
+                        DeviceSummary(
+                            id: DeviceID(rawValue: "device-a"),
+                            name: "Synthetic iPad",
+                            productType: "iPad0,0",
+                            operatingSystemVersion: nil,
+                            pairingState: .paired,
+                            reachability: .reachable
+                        )
+                    )
+                ).line
+            )
+                == #"{"device":"device-a","name":"Synthetic iPad","ok":true,"product_type":"iPad0,0"}"#
+                + "\n"
+        )
+    }
 }

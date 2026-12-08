@@ -6,6 +6,7 @@ import Foundation
 /// What one `dh-agent` command line asks for.
 private enum AgentCommand {
     case serve(idleSeconds: Int)
+    case pair
     /// One request line for the daemon.
     case request(Data)
 
@@ -33,6 +34,13 @@ private enum AgentCommand {
             self = .serve(idleSeconds: seconds)
             return
         }
+        if name == "pair" {
+            guard options.isEmpty else {
+                throw AgentError(.badRequest)
+            }
+            self = .pair
+            return
+        }
         guard AgentVerb(rawValue: name) != nil else {
             throw AgentError(.unknownVerb)
         }
@@ -55,12 +63,18 @@ public enum AgentTool {
     }
 
     /// Runs one command. `serve` returns when `stop` yields or finishes, or
-    /// when no request has arrived for the idle timeout.
+    /// when no request has arrived for the idle timeout. `pair` returns when
+    /// a device is paired, the attempt fails, or `stop` yields.
+    ///
+    /// `client` builds the transport. Only `serve` and `pair` call it; the
+    /// other commands talk to the daemon. `progress` receives the lines a
+    /// command prints before its result.
     public static func run(
         arguments: [String],
         location: AgentSocketLocation = .standard,
-        connect: @escaping @Sendable (DeviceID) async throws -> DeviceSession,
-        stop: AsyncStream<Void>
+        client: @escaping @Sendable () async throws -> DeviceHubClient,
+        stop: AsyncStream<Void>,
+        progress: @escaping @Sendable (Data) -> Void = { _ in }
     ) async -> Result {
         do {
             switch try AgentCommand(arguments: arguments) {
@@ -68,10 +82,23 @@ public enum AgentTool {
                 try await serve(
                     idleSeconds: idleSeconds,
                     location: location,
-                    connect: connect,
+                    client: client,
                     stop: stop
                 )
                 return Result(output: AgentReply.done.line, exitCode: 0)
+            case .pair:
+                // Pairing and the daemon write the same pairing store.
+                let lock = try location.takeLock()
+                defer { close(lock) }
+                let device = try await pair(
+                    client: client,
+                    stop: stop,
+                    progress: progress
+                )
+                return Result(
+                    output: AgentReply.pairing(.paired(device)).line,
+                    exitCode: 0
+                )
             case let .request(line):
                 let reply = try await AgentSocketClient.send(line, to: location)
                 let object = try? JSONSerialization.jsonObject(with: reply)
@@ -87,13 +114,57 @@ public enum AgentTool {
         }
     }
 
+    /// Runs one pairing attempt and returns the device it paired.
+    private static func pair(
+        client: @escaping @Sendable () async throws -> DeviceHubClient,
+        stop: AsyncStream<Void>,
+        progress: @escaping @Sendable (Data) -> Void
+    ) async throws -> DeviceSummary {
+        guard let deviceHub = try? await client() else {
+            throw AgentError(.pairingFailed)
+        }
+        let paired: DeviceSummary?
+        do {
+            paired = try await withThrowingTaskGroup(of: DeviceSummary?.self) { group in
+                group.addTask {
+                    for try await event in deviceHub.pair(PairingRequest()) {
+                        if case let .paired(device) = event {
+                            return device
+                        }
+                        progress(AgentReply.pairing(event).line)
+                    }
+                    return nil
+                }
+                group.addTask {
+                    for await _ in stop {
+                        break
+                    }
+                    return nil
+                }
+                // Whichever ends first decides. Cancelling the other one
+                // ends the attempt, which stops the advertisement.
+                defer { group.cancelAll() }
+                return try await group.next() ?? nil
+            }
+        } catch {
+            throw AgentError(.pairingFailed, reason: error as? DeviceHubError)
+        }
+        guard let paired else {
+            throw AgentError(.pairingFailed)
+        }
+        return paired
+    }
+
     private static func serve(
         idleSeconds: Int,
         location: AgentSocketLocation,
-        connect: @escaping @Sendable (DeviceID) async throws -> DeviceSession,
+        client: @escaping @Sendable () async throws -> DeviceHubClient,
         stop: AsyncStream<Void>
     ) async throws {
-        let daemon = AgentDaemon(connect: connect)
+        // Built once, when the daemon starts. Building it touches no device
+        // and no stored pairing; a build failure fails each `connect`.
+        let deviceHub = Task { try await client() }
+        let daemon = AgentDaemon(connect: { try await deviceHub.value.connect($0) })
         let server = try AgentSocketServer(location: location) {
             await daemon.reply(to: $0).line
         }

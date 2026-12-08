@@ -1,11 +1,13 @@
 # Agent control
 
 Status: **in progress**. Steps 1 to 3 of [Order of work](#order-of-work) are
-in the tree, and so is the daemon half of step 4: `dh-agent serve` runs, and
-`connect`, `disconnect`, `status`, and `release` reach it over its socket.
-Pairing is not built yet, so `connect` always answers `connection_failed`
-and the tool cannot reach a device. This document records the design that
-the remaining pull requests build, one topic at a time.
+in the tree, and so is most of step 4: `dh-agent pair` runs a pairing
+attempt, `dh-agent serve` runs the daemon, and `connect`, `disconnect`,
+`status`, and `release` reach it over its socket. The daemon does not look
+for devices on the network yet, so `connect` still answers
+`connection_failed`; that is the next change. Nothing here has been run
+against a device yet. This document records the design that the remaining
+pull requests build, one topic at a time.
 
 ## Goal
 
@@ -105,11 +107,13 @@ agent (Claude Code, Codex, a script)
 - **`DeviceHubAgentShell`** is a second package target for the parts that
   touch the system: the Unix socket server and client, and the command line
   (`AgentTool`). It lives in the package so that `mise run test:swift` tests
-  it in a temporary directory.
+  it in a temporary directory. `AgentLiveClient` there holds what differs
+  from the app's transport: the controller's own Keychain item, and
+  diagnostics that stay in memory.
 - **`dh-agent`** is a macOS tool target in `project.yml`. It is the process
-  around `AgentTool`: signals in, one line of JSON out, and composition of
-  the live client. It will link the macOS slice of the XCFramework when
-  pairing is added; today it links the two package targets only.
+  around `AgentTool`: signals in, JSON lines out, and composition of the
+  live client. It links the Mac build of `Sources/DeviceHubLive` and the
+  macOS slice of the XCFramework.
 - The existing layering rule holds: the pure core does not know the shell.
 
 ### Why a daemon
@@ -122,10 +126,11 @@ enforced. A CLI that opened a session per command could do neither.
 
 ## Commands
 
-Every command prints exactly one JSON object and exits `0` on success. On
-failure it prints `{"ok": false, "error": {"code": …, "message": …}}` and
-exits non-zero. Error codes are a fixed list; messages never contain typed
-text, screen contents, or addresses.
+Every command prints one JSON object as its result and exits `0` on
+success. On failure it prints
+`{"ok": false, "error": {"code": …, "message": …}}` and exits non-zero.
+Error codes are a fixed list; messages never contain typed text, screen
+contents, or addresses. Only `pair` prints anything before its result.
 
 | Command | Effect |
 | --- | --- |
@@ -133,7 +138,7 @@ text, screen contents, or addresses.
 | `dh-agent connect --device ID` | Open the session for one device and wait until it is open or has failed. |
 | `dh-agent disconnect [--device ID]` | Release input, then close the device's session. |
 | `dh-agent devices` | List paired devices and whether each is reachable and allowed. |
-| `dh-agent pair` | Run one explicit pairing attempt and show the code to enter on the target. |
+| `dh-agent pair` | Run one explicit pairing attempt and print the code to enter on the target. See [Pairing and identity](#pairing-and-identity). |
 | `dh-agent status [--device ID]` | Report session phase and whether input is enabled. |
 | `dh-agent screenshot [--max-width N]` | Write the current upright image as a PNG and report its path, width, height, and orientation. |
 | `dh-agent tap X Y` | Touch down, then up, at one point. |
@@ -194,6 +199,11 @@ A failure reply names one code from a fixed list. The codes so far:
 | `daemon_unavailable` | The daemon is not running, is shutting down, or closed the connection. |
 | `daemon_running` | `serve` was asked to start while a daemon is already running. |
 | `socket_unavailable` | The socket directory is unsafe, or its path is too long. |
+| `pairing_failed` | The pairing attempt ended without a paired device, or was stopped. |
+
+A failure that came from the transport also carries `"reason"`, one name
+from the transport's own fixed list of errors, for example
+`"incorrect_pairing_code"` or `"pairing_timed_out"`.
 
 ### MCP tools
 
@@ -276,9 +286,40 @@ its own identity and its own pairing records, stored in the Mac login
 Keychain under a service name that is distinct from the app's. Pairing with
 the controller does not change an existing pairing with the app.
 
+The Keychain item is a generic password with service
+`DeviceHub.AgentControl.PairingVault`. Like the app's, it is not synchronized
+and belongs to no access group. Nothing reads or writes it until `pair` or
+`connect` runs.
+
+The store's Keychain code is the app's, unchanged. Its add, read, update,
+and delete requests were checked once by hand from a command-line program on
+macOS, with made-up data, and all succeeded.
+
 `dh-agent pair` is always an explicit command run by a person. The
 controller never starts pairing on its own, and an authentication failure
 never falls back into pairing. These are the app's existing rules.
+
+`pair` advertises the controller on the local network under the Mac's name,
+and prints one line per step before its result:
+
+```json
+{"event": "advertising"}
+{"code": "…", "event": "code"}
+{"event": "saving"}
+{"device": "…", "name": "…", "ok": true, "product_type": "…"}
+```
+
+The person chooses the controller on the target and types the code there.
+The code is printed on standard output and nowhere else. `device` in the
+result is the ID to pass to `--device`. Ctrl-C stops the attempt and the
+advertisement.
+
+Pairing and the daemon both write the pairing store, so they never run
+together: `pair` takes the daemon's lock, and answers `daemon_running` while
+a daemon runs. A daemon likewise refuses to start during a pairing attempt.
+
+The transport requires a diagnostics recorder. The controller's keeps a
+bounded buffer in memory, writes no file, and has no upload destination.
 
 ## Safety model
 
@@ -364,9 +405,10 @@ Each step is one reviewable pull request with its tests and documentation.
 
 - Does a target accept the app and the controller at the same time, and if
   not, which session loses?
-- Does an unsigned command-line tool get the Keychain behavior the pairing
-  store expects on macOS, or does the store need a macOS-specific
-  accessibility setting?
+- The Keychain remembers which program stored an item. Does a rebuilt
+  `dh-agent`, which is a different program to the Keychain, get asked for
+  permission before it can read the pairing a previous build stored? A
+  daemon has nobody to answer that prompt.
 - Can the controller tell that the target is locked, so input can be refused
   then unless explicitly allowed?
 - How fast and how reliable is typing long text, and how do other keyboard

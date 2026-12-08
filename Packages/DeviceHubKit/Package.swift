@@ -59,7 +59,10 @@ let package = Package(
             dependencies: [
                 "DeviceHubAgent",
                 "DeviceHubClient",
-                "DeviceHubCore"
+                "DeviceHubCore",
+                "DeviceHubDiagnostics",
+                "DeviceHubPersistence",
+                "DeviceHubTransport"
             ]
         ),
         .target(name: "DeviceHubCore"),
@@ -153,7 +156,11 @@ let package = Package(
             name: "DeviceHubAgentShellTests",
             dependencies: [
                 "DeviceHubAgent",
-                "DeviceHubAgentShell"
+                "DeviceHubAgentShell",
+                "DeviceHubClient",
+                "DeviceHubCore",
+                "DeviceHubDiagnostics",
+                "DeviceHubPersistence"
             ]
         ),
         .testTarget(
