@@ -219,10 +219,25 @@ targets:
     sources:
       - path: Sources/DeviceHubAgentTool
     dependencies:
+      - target: DeviceHubLiveMac
+        embed: false
+      - target: DeviceHubPrivateMediaMac
+        embed: false
+      - framework: Rust/Artifacts/DeviceHubFFI.xcframework
+        embed: false
+        link: true
       - package: DeviceHubKit
         product: DeviceHubAgentShell
       - package: DeviceHubKit
         product: DeviceHubCore
+      - package: DeviceHubKit
+        product: DeviceHubClient
+      - package: DeviceHubKit
+        product: DeviceHubDiagnostics
+      - package: DeviceHubKit
+        product: DeviceHubPersistence
+      - package: DeviceHubKit
+        product: DeviceHubTransport
     settings:
       base:
         PRODUCT_NAME: dh-agent

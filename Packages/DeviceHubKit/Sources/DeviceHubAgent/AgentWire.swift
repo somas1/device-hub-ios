@@ -19,6 +19,7 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
     case daemonUnavailable = "daemon_unavailable"
     case daemonRunning = "daemon_running"
     case socketUnavailable = "socket_unavailable"
+    case pairingFailed = "pairing_failed"
 
     var message: String {
         switch self {
@@ -48,6 +49,8 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
             "A controller daemon is already running for this user."
         case .socketUnavailable:
             "The controller's socket directory is unsafe or cannot be used."
+        case .pairingFailed:
+            "Pairing did not complete."
         }
     }
 }
@@ -55,13 +58,16 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
 /// One refused or failed controller request.
 public struct AgentError: Error, Equatable, Sendable {
     public let code: AgentErrorCode
+    /// Why the transport failed, when it said. A closed list like the code.
+    public let reason: DeviceHubError?
 
     public var message: String {
         code.message
     }
 
-    public init(_ code: AgentErrorCode) {
+    public init(_ code: AgentErrorCode, reason: DeviceHubError? = nil) {
         self.code = code
+        self.reason = reason
     }
 }
 
@@ -173,6 +179,9 @@ public struct AgentDeviceStatus: Equatable, Sendable {
 public enum AgentReply: Equatable, Sendable {
     case done
     case status(AgentDeviceStatus)
+    /// One step of a pairing attempt. Every step but the last is an event
+    /// line; `paired` is the command's result.
+    case pairing(PairingEvent)
     case failure(AgentError)
 
     public var line: Data {
@@ -184,12 +193,27 @@ public enum AgentReply: Equatable, Sendable {
             object["phase"] = status.phase.rawValue
             object["input_enabled"] = status.inputEnabled
             object["frame_age_ms"] = status.frameAgeMilliseconds
+        case .pairing(.advertising):
+            object = ["event": "advertising"]
+        case let .pairing(.waitingForCodeEntry(code)):
+            // The only place the code is written. It is never logged.
+            object = ["event": "code", "code": code.displayValue]
+        case .pairing(.saving):
+            object = ["event": "saving"]
+        case let .pairing(.paired(device)):
+            object["device"] = device.id.rawValue
+            object["name"] = device.name
+            object["product_type"] = device.productType
         case let .failure(error):
+            var failure = ["code": error.code.rawValue, "message": error.message]
+            // `incorrectPairingCode` is written `incorrect_pairing_code`.
+            failure["reason"] = error.reason.map {
+                String(describing: $0).reduce(into: "") {
+                    $0 += $1.isUppercase ? "_" + $1.lowercased() : String($1)
+                }
+            }
             object["ok"] = false
-            object["error"] = [
-                "code": error.code.rawValue,
-                "message": error.message
-            ]
+            object["error"] = failure
         }
         // Every value above is a string, number, or boolean, so
         // serialization cannot fail; the fallback keeps this non-throwing.

@@ -1,5 +1,6 @@
 import DeviceHubAgentShell
-import DeviceHubCore
+import DeviceHubLive
+import DeviceHubTransport
 import Foundation
 
 // The process around `AgentTool`: signals in, one line of JSON out.
@@ -23,9 +24,18 @@ let location = ProcessInfo.processInfo.environment["DH_AGENT_SOCKET_DIRECTORY"]
 let result = await AgentTool.run(
     arguments: Array(CommandLine.arguments.dropFirst()),
     location: location,
-    // Pairing is not built yet, so no session can be opened.
-    connect: { _ in throw DeviceHubError.needsPairing },
-    stop: stop
+    client: { @MainActor in
+        try AgentLiveClient.make(
+            nativeSessions: .deviceHubLive(),
+            // The target lists this controller under the Mac's name.
+            configuration: DeviceHubProductionComposition
+                .makeTransportConfiguration(
+                    controllerDeviceName: Host.current().localizedName ?? "Mac"
+                )
+        )
+    },
+    stop: stop,
+    progress: { FileHandle.standardOutput.write($0) }
 )
 FileHandle.standardOutput.write(result.output)
 withExtendedLifetime(signalSources) {}
