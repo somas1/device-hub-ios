@@ -15,6 +15,10 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
     case connectionFailed = "connection_failed"
     case sendFailed = "send_failed"
     case releaseFailed = "release_failed"
+    case deviceRequired = "device_required"
+    case daemonUnavailable = "daemon_unavailable"
+    case daemonRunning = "daemon_running"
+    case socketUnavailable = "socket_unavailable"
 
     var message: String {
         switch self {
@@ -36,6 +40,14 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
             "The input could not be sent."
         case .releaseFailed:
             "Held input could not be released."
+        case .deviceRequired:
+            "Name a device: none, or more than one, has an open session."
+        case .daemonUnavailable:
+            "The controller daemon is not running or is shutting down."
+        case .daemonRunning:
+            "A controller daemon is already running for this user."
+        case .socketUnavailable:
+            "The controller's socket directory is unsafe or cannot be used."
         }
     }
 }
@@ -55,6 +67,8 @@ public struct AgentError: Error, Equatable, Sendable {
 
 /// Verbs the controller understands. Later changes add the input verbs.
 public enum AgentVerb: String, CaseIterable, Sendable {
+    case connect
+    case disconnect
     case status
     case release
 }

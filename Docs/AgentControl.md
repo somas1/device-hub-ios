@@ -1,9 +1,11 @@
 # Agent control
 
-Status: **proposed**. The controller itself is not built yet; steps 2 and 3
-of [Order of work](#order-of-work) (the Mac builds it will link) are in the
-tree. This document records the design that the remaining pull requests
-build, one topic at a time.
+Status: **in progress**. Steps 1 to 3 of [Order of work](#order-of-work) are
+in the tree, and so is the daemon half of step 4: `dh-agent serve` runs, and
+`connect`, `disconnect`, `status`, and `release` reach it over its socket.
+Pairing is not built yet, so `connect` always answers `connection_failed`
+and the tool cannot reach a device. This document records the design that
+the remaining pull requests build, one topic at a time.
 
 ## Goal
 
@@ -95,13 +97,19 @@ agent (Claude Code, Codex, a script)
   covers it without a device. It depends on `DeviceHubCore` and
   `DeviceHubClient` only, and receives a `DeviceHubClient` like any feature.
   It never sees pair records, addresses, packets, or codec buffers.
-  Two parts exist so far: the request and reply types (`AgentRequest`,
-  `AgentReply`), and `AgentDeviceSession`, which owns at most one session
-  for one device and applies the readiness, no-replay, and release rules of
-  the [safety model](#safety-model).
-- **`dh-agent`** is a macOS tool target in `project.yml`. It is the thin
-  shell: argument parsing, the socket, signals, files, and composition of the
-  live client. It links the macOS slice of the XCFramework.
+  Three parts exist so far: the request and reply types (`AgentRequest`,
+  `AgentReply`); `AgentDeviceSession`, which owns at most one session for
+  one device and applies the readiness, no-replay, and release rules of the
+  [safety model](#safety-model); and `AgentDaemon`, which answers requests
+  one at a time and owns the sessions of every device.
+- **`DeviceHubAgentShell`** is a second package target for the parts that
+  touch the system: the Unix socket server and client, and the command line
+  (`AgentTool`). It lives in the package so that `mise run test:swift` tests
+  it in a temporary directory.
+- **`dh-agent`** is a macOS tool target in `project.yml`. It is the process
+  around `AgentTool`: signals in, one line of JSON out, and composition of
+  the live client. It will link the macOS slice of the XCFramework when
+  pairing is added; today it links the two package targets only.
 - The existing layering rule holds: the pure core does not know the shell.
 
 ### Why a daemon
@@ -121,7 +129,9 @@ text, screen contents, or addresses.
 
 | Command | Effect |
 | --- | --- |
-| `dh-agent serve` | Run the daemon in the foreground until signalled or idle. |
+| `dh-agent serve [--idle-seconds N]` | Run the daemon in the foreground until signalled or idle. The default idle timeout is 900 seconds. |
+| `dh-agent connect --device ID` | Open the session for one device and wait until it is open or has failed. |
+| `dh-agent disconnect [--device ID]` | Release input, then close the device's session. |
 | `dh-agent devices` | List paired devices and whether each is reachable and allowed. |
 | `dh-agent pair` | Run one explicit pairing attempt and show the code to enter on the target. |
 | `dh-agent status [--device ID]` | Report session phase and whether input is enabled. |
@@ -136,14 +146,25 @@ text, screen contents, or addresses.
 | `dh-agent mcp` | Serve the same verbs as MCP tools on standard input and output. |
 
 `--device ID` selects a target on every verb. It may be omitted when exactly
-one allowed device is connected.
+one device has an open session; `connect` always needs it.
+
+A session is opened only by an explicit `connect`. The daemon never opens
+one on its own, and it does not reopen a session that has ended.
 
 ### Socket protocol
 
-The daemon listens on a Unix stream socket inside a directory that only the
-owner can enter (mode `0700`); the socket itself is mode `0600`. The daemon
-also checks that the connecting process has the same user ID. There is no
-TCP listener.
+The daemon listens on a Unix stream socket,
+`~/Library/Application Support/dh-agent/agent.sock`, inside a directory that
+only the owner can enter (mode `0700`); the socket itself is mode `0600`.
+The daemon also checks that the connecting process has the same user ID.
+There is no TCP listener. The daemon refuses to start if the directory
+belongs to someone else or lets anyone else in. Setting
+`DH_AGENT_SOCKET_DIRECTORY` moves the directory, for the daemon and for the
+commands that talk to it; the same checks apply there.
+
+A lock file beside the socket is held for the daemon's lifetime. A second
+daemon cannot take it and refuses to start. The system frees the lock when
+a daemon dies, so a socket file left by a dead daemon is replaced.
 
 A client sends one line of JSON and reads one line of JSON:
 
@@ -152,8 +173,9 @@ A client sends one line of JSON and reads one line of JSON:
 {"ok": true}
 ```
 
-A request with an unknown version, verb, or field is refused. Requests for
-one device run strictly one after another.
+One connection carries one request and one reply. A request with an unknown
+version, verb, or field is refused, and a line longer than 64 KiB is closed
+unanswered. Requests run strictly one after another, across all devices.
 
 A failure reply names one code from a fixed list. The codes so far:
 
@@ -168,6 +190,10 @@ A failure reply names one code from a fixed list. The codes so far:
 | `connection_failed` | The session could not be opened. |
 | `send_failed` | The transport refused or lost the input. |
 | `release_failed` | The release-all request could not be sent. |
+| `device_required` | No device was named, and none or more than one has an open session. |
+| `daemon_unavailable` | The daemon is not running, is shutting down, or closed the connection. |
+| `daemon_running` | `serve` was asked to start while a daemon is already running. |
+| `socket_unavailable` | The socket directory is unsafe, or its path is too long. |
 
 ### MCP tools
 
@@ -264,7 +290,10 @@ The controller sends real input to a real device. It fails closed.
 - **No replay.** A request that arrives while a session is not ready is
   refused. Nothing is queued across a reconnect.
 - **Release.** `release` runs when the daemon exits normally, on `SIGINT` and
-  `SIGTERM`, when a session ends, and after an idle timeout. A process that
+  `SIGTERM`, when a session ends, and after an idle timeout (no request for
+  `--idle-seconds`; the daemon then exits). On every exit the daemon first
+  stops accepting requests, and a request that was already on its way is
+  refused, so nothing can open a session behind the shutdown. A process that
   is killed outright cannot run it; the session's transport then closes, and
   the Rust worker's own cleanup applies. A successful release is not proof
   that the target physically let go.

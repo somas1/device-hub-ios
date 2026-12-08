@@ -11,6 +11,10 @@ let package = Package(
     ],
     products: [
         .library(name: "DeviceHubAgent", targets: ["DeviceHubAgent"]),
+        .library(
+            name: "DeviceHubAgentShell",
+            targets: ["DeviceHubAgentShell"]
+        ),
         .library(name: "DeviceHubCore", targets: ["DeviceHubCore"]),
         .library(name: "DeviceHubClient", targets: ["DeviceHubClient"]),
         .library(name: "DeviceHubDiagnostics", targets: ["DeviceHubDiagnostics"]),
@@ -46,6 +50,14 @@ let package = Package(
         .target(
             name: "DeviceHubAgent",
             dependencies: [
+                "DeviceHubClient",
+                "DeviceHubCore"
+            ]
+        ),
+        .target(
+            name: "DeviceHubAgentShell",
+            dependencies: [
+                "DeviceHubAgent",
                 "DeviceHubClient",
                 "DeviceHubCore"
             ]
@@ -136,6 +148,13 @@ let package = Package(
         .testTarget(
             name: "DeviceHubAgentTests",
             dependencies: ["DeviceHubAgent"]
+        ),
+        .testTarget(
+            name: "DeviceHubAgentShellTests",
+            dependencies: [
+                "DeviceHubAgent",
+                "DeviceHubAgentShell"
+            ]
         ),
         .testTarget(
             name: "DeviceHubCoreTests",

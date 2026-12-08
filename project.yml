@@ -212,6 +212,21 @@ targets:
         PRODUCT_NAME: DeviceHubLive
         SKIP_INSTALL: "YES"
         SWIFT_INSTALL_OBJC_HEADER: "NO"
+  dh-agent:
+    type: tool
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Sources/DeviceHubAgentTool
+    dependencies:
+      - package: DeviceHubKit
+        product: DeviceHubAgentShell
+      - package: DeviceHubKit
+        product: DeviceHubCore
+    settings:
+      base:
+        PRODUCT_NAME: dh-agent
+        SKIP_INSTALL: "YES"
   DeviceHubLiveMacTests:
     type: bundle.unit-test
     platform: macOS
@@ -263,6 +278,7 @@ schemes:
       targets:
         DeviceHubLiveMac: all
         DeviceHubLiveMacTests: [test]
+        dh-agent: all
     test:
       config: Debug
       targets:

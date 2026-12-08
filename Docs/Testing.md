@@ -40,6 +40,24 @@ uses no simulator and no device, and it is part of `mise run test`. The test
 bundle links the macOS slice of the Rust XCFramework, so the run also proves
 that slice links.
 
+The same run builds the `dh-agent` tool and runs the real process twice:
+
+- once with a verb it does not have, which it refuses before it touches a
+  socket or a device;
+- once as a daemon in a private temporary directory, which the script stops
+  with `SIGTERM`. The daemon must exit with status `0`, print one success
+  line, and remove its socket. It has no pairing, so it cannot reach a
+  device. Only a real process can show that the signal path works.
+
+The rest of the tool's behaviour is tested in the package
+(`DeviceHubAgentTests` and `DeviceHubAgentShellTests`, part of
+`mise run test:swift`); the socket tests use a fresh directory under the
+temporary directory.
+
+Run `mise run setup` in a new checkout or worktree before this task. If
+Xcode plans a build while `Rust/Artifacts/DeviceHubFFI.xcframework` is
+missing, it can keep reporting the framework as missing after it is built.
+
 The Mac build uses three targets of its own in `project.yml`
 (`DeviceHubPrivateMediaMac`, `DeviceHubLiveMac`, `DeviceHubLiveMacTests`) and
 the `DeviceHubLiveMac` scheme. The iOS targets and the `DeviceHub` scheme are
