@@ -45,7 +45,15 @@ struct AgentRequestTests {
         (#"{"v":1,"verb":"screenshot","max_width":0}"#, .badRequest),
         (#"{"v":1,"verb":"screenshot","max_width":-4}"#, .badRequest),
         (#"{"v":1,"verb":"screenshot","max_width":1.5}"#, .badRequest),
-        (#"{"v":1,"verb":"screenshot","max_width":"400"}"#, .badRequest)
+        (#"{"v":1,"verb":"screenshot","max_width":"400"}"#, .badRequest),
+        (#"{"v":1,"verb":"tap","x":1}"#, .badRequest),
+        (#"{"v":1,"verb":"tap","x":1,"y":2,"x2":3}"#, .badRequest),
+        (#"{"v":1,"verb":"tap","x":1.5,"y":2}"#, .badRequest),
+        (#"{"v":1,"verb":"status","x":1,"y":2}"#, .badRequest),
+        (#"{"v":1,"verb":"swipe","x1":1,"y1":2,"x2":3}"#, .badRequest),
+        (#"{"v":1,"verb":"swipe","x1":1,"y1":2,"x2":3,"y2":4,"hold_ms":5}"#, .badRequest),
+        (#"{"v":1,"verb":"swipe","x1":1,"y1":2,"x2":3,"y2":4,"duration_ms":-1}"#, .badRequest),
+        (#"{"v":1,"verb":"drag","x1":1,"y1":2,"x2":3,"y2":4,"hold_ms":10001}"#, .badRequest)
     ])
     func aMalformedOrUnknownRequestIsRefused(
         line: String,
@@ -191,6 +199,23 @@ struct AgentRequestTests {
             text(reply.line)
                 == #"{"frame_age_ms":250,"height":40,"ok":true,"orientation":"portrait_upside_down","path":"/synthetic/shot.png","width":20}"#
                 + "\n"
+        )
+    }
+
+    @Test
+    func touchRequestsCarryTheirNumbers() throws {
+        let tap = try AgentRequest(line: Data(#"{"v":1,"verb":"tap","x":5,"y":-2}"#.utf8))
+        let drag = try AgentRequest(
+            line: Data(
+                #"{"v":1,"verb":"drag","x1":1,"y1":2,"x2":3,"y2":4,"duration_ms":0,"hold_ms":10000}"#.utf8
+            )
+        )
+
+        #expect(tap.verb == .tap)
+        #expect(tap.numbers == [.x: 5, .y: -2])
+        #expect(
+            drag.numbers
+                == [.x1: 1, .y1: 2, .x2: 3, .y2: 4, .durationMs: 0, .holdMs: 10000]
         )
     }
 }

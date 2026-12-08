@@ -55,7 +55,7 @@ private func syntheticFrame(generation: UUID) -> RemoteDisplayFrame {
         metadata: .screenshot(ScreenshotMetadata(
             generation: SessionGeneration(rawValue: generation),
             receivedAt: Date(),
-            pixelSize: PixelSize(width: 4, height: 2), orientation: .landscapeLeft
+            pixelSize: PixelSize(width: 2, height: 4), orientation: .landscapeLeft
         )),
         image: image,
         displayTurn: .upright
@@ -175,6 +175,12 @@ struct AgentToolTests {
         (["status", "device", "a"], .badRequest),
         (["status", "--colour", "red"], .badRequest),
         (["screenshot", "--max-width", "wide"], .badRequest),
+        (["tap", "5"], .badRequest),
+        (["tap", "5", "five"], .badRequest),
+        (["tap", "5", "5", "5"], .badRequest),
+        (["swipe", "1", "2", "3"], .badRequest),
+        (["status", "7"], .badRequest),
+        (["swipe", "1", "2", "3", "4", "--ms", "soon"], .badRequest),
         (["status", "--device", "a", "--device", "b"], .badRequest),
         (["serve", "--idle-seconds", "soon"], .badRequest),
         (["serve", "--idle-seconds", "0"], .badRequest),
@@ -383,5 +389,32 @@ struct AgentToolTests {
         stop.continuation.yield()
         _ = await serving.value
         #expect(!FileManager.default.fileExists(atPath: path))
+    }
+
+    @Test
+    func touchCommandsReachTheDaemonWithTheirNumbers() async throws {
+        let serving = try await startServing("--idle-seconds", "600")
+        _ = await run("connect", "--device", "a")
+
+        // The fake session is never ready for input, so each touch is
+        // refused by the session, which shows the request was understood.
+        var reply = ""
+        for _ in 0 ..< 2000 where !reply.contains("path") {
+            reply = await run("screenshot").0
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(await run("tap", "1", "1") == (failure(.notReady), 1))
+        #expect(await run("tap", "9", "1") == (failure(.outOfBounds), 1))
+        let swipe = await run("swipe", "0", "0", "3", "1", "--ms", "20")
+        let drag = await run("drag", "0", "0", "3", "1", "--ms", "20", "--hold-ms", "5", "--device", "a")
+        #expect(swipe == (failure(.notReady), 1))
+        #expect(drag == (failure(.notReady), 1))
+        #expect(
+            await run("swipe", "0", "0", "3", "1", "--hold-ms", "5")
+                == (failure(.badRequest), 1)
+        )
+
+        stop.continuation.yield()
+        _ = await serving.value
     }
 }

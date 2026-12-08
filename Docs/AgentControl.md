@@ -1,13 +1,10 @@
 # Agent control
 
-Status: **in progress**. Steps 1 to 3 of [Order of work](#order-of-work) are
-in the tree, and so is step 4: `dh-agent pair` runs a pairing attempt,
-`dh-agent serve` runs the daemon, and `devices`, `connect`, `disconnect`,
-`status`, `release`, and `screenshot` reach it over its socket. Pairing,
-discovery, and opening a session have each been run once against one iPad;
-nothing else, including `screenshot`, has been tried on a device.
-This document records the design that the remaining pull requests build,
-one topic at a time.
+**In progress.** The tree includes `dh-agent pair` and `dh-agent serve`.
+The `devices`, `connect`, `disconnect`, `status`, `release`, `screenshot`,
+`tap`, `swipe`, and `drag` commands reach the daemon over its socket.
+The screenshot and touch commands still await on-device verification.
+See [Order of work](#order-of-work) for the remaining steps.
 
 ## Goal
 
@@ -141,9 +138,9 @@ contents, or addresses. Only `pair` prints anything before its result.
 | `dh-agent pair` | Run one explicit pairing attempt and print the code to enter on the target. See [Pairing and identity](#pairing-and-identity). |
 | `dh-agent status [--device ID]` | Report session phase and whether input is enabled. |
 | `dh-agent screenshot [--device ID] [--max-width N]` | Write the current upright image as a PNG and report its path, width, height, orientation, and the frame's age. |
-| `dh-agent tap X Y` | Touch down, then up, at one point. |
-| `dh-agent swipe X1 Y1 X2 Y2 [--ms N]` | Touch down, move along a line, then up. |
-| `dh-agent drag X1 Y1 X2 Y2 [--ms N] [--hold-ms N]` | As `swipe`, with a hold before moving. |
+| `dh-agent tap X Y [--device ID]` | Touch down, then up, at one point. |
+| `dh-agent swipe X1 Y1 X2 Y2 [--ms N] [--device ID]` | Touch down, move along a line, then up. Movement defaults to 300 ms and accepts 0 to 10000 ms. |
+| `dh-agent drag X1 Y1 X2 Y2 [--ms N] [--hold-ms N] [--device ID]` | Hold before moving. Movement defaults to 600 ms and the hold defaults to 500 ms. Each accepts 0 to 10000 ms. |
 | `dh-agent type TEXT` | Type text as key taps. |
 | `dh-agent key NAME [--mods cmd,shift,…]` | Tap one named key with modifiers. |
 | `dh-agent button NAME` | Tap `home`, `lock`, `siri`, `volume-up`, `volume-down`, or `mute`. |
@@ -227,6 +224,9 @@ A failure reply names one code from a fixed list. The codes so far:
 | `store_unavailable` | The stored pairings could not be read. |
 | `no_frame` | A session is open, but no picture of the screen has arrived on this connection yet. |
 | `screenshot_failed` | The image could not be encoded or written. |
+| `no_screenshot` | The daemon has yet to return a screenshot for the device. |
+| `stale_screenshot` | The orientation, native size, or connection has changed since the last screenshot. |
+| `out_of_bounds` | A touch point is outside the last screenshot. |
 
 A failure that came from the transport also carries `"reason"`, one name
 from the transport's own fixed list of errors, for example
@@ -292,21 +292,24 @@ Images are never logged, and a reply carries the path, never the pixels.
 
 ## Coordinates
 
-An agent names a point in the pixels of the screenshot it was last given:
-`(0, 0)` is the top-left corner of that image, as the model sees it.
+An agent names a point by its pixel in the last screenshot it was given.
+`(0, 0)` is the top-left pixel. The controller maps the centre of each pixel.
 
-The daemon remembers the size and orientation of the last screenshot it
-returned for each device and maps a point with the existing
-`RemoteCoordinateMapper`, using that image as the viewport. This is the same
-transform the app applies to a finger, so the portrait quarter-turn and the
-four orientations behave identically.
+The daemon remembers the image size, native panel size, orientation, and
+connection generation of the last screenshot it returned for each device.
+It uses the image as the viewport for `RemoteCoordinateMapper`, the app's
+touch transform for all four orientations. A screenshot scaled with
+`--max-width` still maps across the whole panel.
 
-Two rules differ from a finger on glass:
+The daemon refuses points outside the image and checks both endpoints of a
+swipe or drag before sending any input. Touches require a screenshot and are
+refused if the screen orientation, native panel size, or connection changes
+after it was taken. Take a new screenshot before deciding where to touch.
 
-- A point outside the image is refused, not clamped to the nearest edge.
-- If the target's orientation or size has changed since that screenshot, the
-  touch is refused with `stale_screenshot`. The agent takes a new screenshot
-  and decides again. Before any screenshot, touches are refused.
+A swipe or drag sends a move about every 16 ms and lifts at the endpoint.
+If the gesture fails after attempting touch-down, the controller sends a
+release-all request. The gesture holds the daemon's single request queue until
+it ends, so the controller bounds the movement and hold durations.
 
 ## Keyboard
 

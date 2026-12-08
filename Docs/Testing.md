@@ -64,6 +64,10 @@ stream, as the real transport does, never as session events. Screenshot tests
 use small synthetic images made in the test: one red corner on a blue field
 shows which way an image was turned. No test uses a real screen.
 
+Gesture timing tests replace the pauses with a recorder, so the tests run
+without waiting for a hold or movement. Geometry tests cover all four
+orientations against the app's own coordinate mapper.
+
 Run `mise run setup` in a new checkout or worktree before this task. If
 Xcode plans a build while `Rust/Artifacts/DeviceHubFFI.xcframework` is
 missing, it can keep reporting the framework as missing after it is built.

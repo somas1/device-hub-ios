@@ -12,8 +12,10 @@ func syntheticFrame(
     height: Int,
     turn: DisplayTurn = .upright,
     orientation: ScreenOrientation = .portrait,
+    native: PixelSize? = nil,
     generation: SessionGeneration = SessionGeneration(rawValue: UUID()),
-    receivedAt: Date = .distantPast
+    receivedAt: Date = .distantPast,
+    sequenceNumber: UInt64 = 1
 ) throws -> RemoteDisplayFrame {
     let context = try #require(CGContext(
         data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -31,8 +33,8 @@ func syntheticFrame(
     }
     return try RemoteDisplayFrame(
         metadata: .videoFrame(FrameMetadata(
-            generation: generation, sequenceNumber: 1, receivedAt: receivedAt,
-            pixelSize: PixelSize(width: width, height: height),
+            generation: generation, sequenceNumber: sequenceNumber, receivedAt: receivedAt,
+            pixelSize: native ?? PixelSize(width: width, height: height),
             orientation: orientation
         )),
         image: #require(context.makeImage()),

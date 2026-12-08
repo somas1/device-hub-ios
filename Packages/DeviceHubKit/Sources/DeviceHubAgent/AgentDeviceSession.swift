@@ -26,16 +26,24 @@ public actor AgentDeviceSession {
     private let connect: @Sendable (DeviceID) async throws -> DeviceSession
     private let deviceID: DeviceID
     private let now: @Sendable () -> Date
+    private let sleep: @Sendable (Duration) async -> Void
 
     private var closing: Task<Void, Never>?
     private var isStarting = false
     private var open: Open?
+    /// Geometry only. Retain it across connections so old coordinates are stale.
+    private var basis: AgentScreenshotBasis?
+    private var basisIsStale = false
 
     public init(
         deviceID: DeviceID,
         connect: @escaping @Sendable (DeviceID) async throws -> DeviceSession,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        sleep: @escaping @Sendable (Duration) async -> Void = {
+            try? await Task.sleep(for: $0)
+        }
     ) {
+        self.sleep = sleep
         self.connect = connect
         self.deviceID = deviceID
         self.now = now
@@ -84,6 +92,7 @@ public actor AgentDeviceSession {
                 generation: SessionGeneration(rawValue: session.id.rawValue)
             )
         )
+        basisIsStale = basis != nil
     }
 
     public func status() -> AgentDeviceStatus {
@@ -111,21 +120,39 @@ public actor AgentDeviceSession {
 
     /// Sends one input command, or refuses it. Never waits for readiness.
     public func send(_ command: DeviceCommand) async throws {
+        try await Self.send(command, to: inputSession(for: command))
+    }
+
+    private func inputSession(for command: DeviceCommand) throws -> DeviceSession {
         guard let open else {
             throw AgentError(.notConnected)
         }
         guard Self.acceptsInput(command, state: open.state, at: now()) else {
             throw AgentError(.notReady)
         }
+        return open.session
+    }
+
+    private static func send(_ command: DeviceCommand, to session: DeviceSession) async throws {
         do {
-            try await open.session.command(command)
+            try await session.command(command)
         } catch {
             throw AgentError(.sendFailed)
         }
     }
 
     /// The newest frame of the open session as an upright PNG.
+    ///
+    /// Later touches are mapped against this image until the next one.
     public func screenshot(maxWidth: Int?) throws -> AgentScreenshot {
+        try screenshot(maxWidth: maxWidth) { $0 }
+    }
+
+    /// Records the basis only after the caller has accepted the image.
+    func screenshot<Result: Sendable>(
+        maxWidth: Int?,
+        deliver: @Sendable (AgentScreenshot) throws -> Result
+    ) throws -> Result {
         guard let open else {
             throw AgentError(.notConnected)
         }
@@ -138,12 +165,109 @@ public actor AgentDeviceSession {
         }
         let image = try AgentImage.png(of: frame, maxWidth: maxWidth)
         let age = now().timeIntervalSince(frame.metadata.receivedAt)
-        return AgentScreenshot(
+        let basis = AgentScreenshotBasis(
+            generation: frame.metadata.generation,
+            imageSize: image.size,
+            nativeSize: frame.metadata.pixelSize,
+            orientation: frame.metadata.orientation
+        )
+        let result = try deliver(AgentScreenshot(
             png: image.data,
             size: image.size,
             orientation: frame.metadata.orientation,
-            frameAgeMilliseconds: max(0, Int((age * 1000).rounded()))
-        )
+            frameAgeMilliseconds: max(0, Int((age * 1000).rounded())),
+            basis: basis
+        ))
+        self.basis = basis
+        basisIsStale = false
+        return result
+    }
+
+    /// Touches down and up at one pixel of the last screenshot.
+    public func tap(_ pixel: AgentPixel) async throws {
+        try await send(.tap(currentBasis().target(pixel)))
+    }
+
+    /// Touches down at `start`, waits for `hold`, moves along a straight
+    /// line to `end` over `duration`, and lifts. A swipe is a drag with no
+    /// hold.
+    ///
+    /// Both ends are checked before anything is sent. If a step fails, the
+    /// touch is released before the failure is reported.
+    public func drag(
+        from start: AgentPixel,
+        to end: AgentPixel,
+        duration: Duration,
+        hold: Duration
+    ) async throws {
+        let basis = try currentBasis()
+        let first = try basis.target(start)
+        let last = try basis.target(end)
+        // One move about every 16 milliseconds.
+        let steps = max(1, Int(duration / .milliseconds(16)))
+        let began = DeviceCommand.touch(TouchCommand(contactID: 0, point: first, phase: .began))
+        try Task.checkCancellation()
+        let session = try inputSession(for: began)
+
+        do {
+            try await Self.send(began, to: session)
+            if hold > .zero {
+                await sleep(hold)
+            }
+            for step in 1 ... steps {
+                if duration > .zero {
+                    await sleep(duration / steps)
+                }
+                let point = try basis.target(
+                    from: start,
+                    to: end,
+                    fraction: Double(step) / Double(steps)
+                )
+                try await continueGesture(at: point, phase: .moved, basis: basis)
+            }
+            try await continueGesture(at: last, phase: .ended, basis: basis)
+        } catch {
+            // Even a failed touch-down may have reached the target.
+            if open?.session.id == session.id {
+                try? await release()
+            } else {
+                await closing?.value
+            }
+            throw error
+        }
+    }
+
+    private func continueGesture(
+        at point: TargetPixelPoint,
+        phase: TouchPhase,
+        basis: AgentScreenshotBasis
+    ) async throws {
+        try Task.checkCancellation()
+        guard try currentBasis() == basis else {
+            throw AgentError(.staleScreenshot)
+        }
+        try await send(.touch(TouchCommand(contactID: 0, point: point, phase: phase)))
+    }
+
+    /// The last screenshot's geometry, if the screen still has that shape.
+    private func currentBasis() throws -> AgentScreenshotBasis {
+        guard let open else {
+            throw AgentError(.notConnected)
+        }
+        guard let basis else {
+            throw AgentError(.noScreenshot)
+        }
+        guard
+            !basisIsStale,
+            let screen = open.frame?.metadata,
+            basis.generation == open.state.generation,
+            screen.generation == basis.generation,
+            screen.orientation == basis.orientation,
+            screen.pixelSize == basis.nativeSize
+        else {
+            throw AgentError(.staleScreenshot)
+        }
+        return basis
     }
 
     /// Releases everything this session may be holding. Allowed whenever a
@@ -180,15 +304,18 @@ public actor AgentDeviceSession {
             return
         }
         let screen = frame.metadata
-        if screen.generation == open?.state.generation {
-            open?.frame = frame
-        }
         let event: DeviceSessionEvent = switch screen {
         case let .screenshot(metadata): .screenshot(metadata)
         case let .videoFrame(metadata): .videoFrame(metadata)
         }
-        // The state ignores a frame from any connection but the current one.
-        open?.state.apply(SessionUpdate(generation: screen.generation, event: event))
+        guard open?.state.apply(SessionUpdate(generation: screen.generation, event: event)) == .accepted else {
+            return
+        }
+        open?.frame = frame
+        // A second turn must not make the old image current again.
+        if basis != nil, !basisIsStale, (try? currentBasis()) == nil {
+            basisIsStale = true
+        }
     }
 
     private func apply(_ update: SessionUpdate, from id: DeviceSessionID) async {

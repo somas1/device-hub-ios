@@ -24,6 +24,9 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
     case storeUnavailable = "store_unavailable"
     case noFrame = "no_frame"
     case screenshotFailed = "screenshot_failed"
+    case noScreenshot = "no_screenshot"
+    case staleScreenshot = "stale_screenshot"
+    case outOfBounds = "out_of_bounds"
 
     var message: String {
         switch self {
@@ -63,6 +66,12 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
             "No picture of the device's screen has arrived yet."
         case .screenshotFailed:
             "The screenshot could not be made or saved."
+        case .noScreenshot:
+            "Take a screenshot first. Touch coordinates use the last screenshot."
+        case .staleScreenshot:
+            "The screen or connection has changed since the last screenshot. Take a new one."
+        case .outOfBounds:
+            "The point is outside the last screenshot."
         }
     }
 }
@@ -91,6 +100,35 @@ public enum AgentVerb: String, CaseIterable, Sendable {
     case status
     case release
     case screenshot
+    case tap
+    case swipe
+    case drag
+}
+
+/// The whole-number fields a request may carry, by wire name.
+public enum AgentNumber: String, CaseIterable, Sendable {
+    case maxWidth = "max_width"
+    case x
+    case y
+    case x1
+    case y1
+    case x2
+    case y2
+    case durationMs = "duration_ms"
+    case holdMs = "hold_ms"
+}
+
+private extension AgentVerb {
+    /// Numbers the verb needs, and numbers it merely accepts.
+    var numbers: (required: Set<AgentNumber>, optional: Set<AgentNumber>) {
+        switch self {
+        case .devices, .connect, .disconnect, .status, .release: ([], [])
+        case .screenshot: ([], [.maxWidth])
+        case .tap: ([.x, .y], [])
+        case .swipe: ([.x1, .y1, .x2, .y2], [.durationMs])
+        case .drag: ([.x1, .y1, .x2, .y2], [.durationMs, .holdMs])
+        }
+    }
 }
 
 /// One request line, checked strictly: an unknown version, verb, or field,
@@ -100,8 +138,13 @@ public struct AgentRequest: Equatable, Sendable {
 
     public let verb: AgentVerb
     public let device: DeviceID?
-    /// Widest image a `screenshot` may return. Only that verb takes it.
-    public let maxWidth: Int?
+    /// The numbers the verb takes, and no others.
+    public let numbers: [AgentNumber: Int]
+
+    /// Widest image a `screenshot` may return.
+    public var maxWidth: Int? {
+        numbers[.maxWidth]
+    }
 
     public init(line: Data) throws {
         do {
@@ -119,7 +162,6 @@ extension AgentRequest: Decodable {
         case version = "v"
         case verb
         case device
-        case maxWidth = "max_width"
     }
 
     private struct AnyField: CodingKey {
@@ -138,7 +180,10 @@ extension AgentRequest: Decodable {
     public init(from decoder: any Decoder) throws {
         let present = try decoder.container(keyedBy: AnyField.self).allKeys
         guard
-            present.allSatisfy({ Field(rawValue: $0.stringValue) != nil })
+            present.allSatisfy({
+                Field(rawValue: $0.stringValue) != nil
+                    || AgentNumber(rawValue: $0.stringValue) != nil
+            })
         else {
             throw AgentError(.badRequest)
         }
@@ -160,14 +205,26 @@ extension AgentRequest: Decodable {
             throw AgentError(.badRequest)
         }
 
-        let maxWidth = try fields.decodeIfPresent(Int.self, forKey: .maxWidth)
-        if let maxWidth {
-            guard verb == .screenshot, maxWidth > 0 else {
-                throw AgentError(.badRequest)
+        var numbers: [AgentNumber: Int] = [:]
+        let values = try decoder.container(keyedBy: AnyField.self)
+        for number in AgentNumber.allCases {
+            if let key = AnyField(stringValue: number.rawValue), values.contains(key) {
+                numbers[number] = try values.decode(Int.self, forKey: key)
             }
         }
+        let allowed = verb.numbers
+        guard
+            allowed.required.isSubset(of: numbers.keys),
+            Set(numbers.keys).isSubset(of: allowed.required.union(allowed.optional)),
+            numbers[.maxWidth] ?? 1 > 0,
+            // Bounded, because a gesture holds the daemon's queue while it runs.
+            (0 ... 10000).contains(numbers[.durationMs] ?? 0),
+            (0 ... 10000).contains(numbers[.holdMs] ?? 0)
+        else {
+            throw AgentError(.badRequest)
+        }
 
-        self.maxWidth = maxWidth
+        self.numbers = numbers
         self.verb = verb
         self.device = device.map(DeviceID.init(rawValue:))
     }
