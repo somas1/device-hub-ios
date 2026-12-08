@@ -8,6 +8,10 @@ import Testing
 private actor FakeDevices {
     private(set) var entries: [String] = []
     private var connectFailure = false
+    private var storeFailure = false
+    private var watchers: [AsyncStream<[DeviceSummary]>.Continuation] = []
+    /// What the next availability snapshots say; `nil` sends none.
+    private var reachable: Set<String>? = ["a", "b"]
     private var gate: AsyncStream<Void>?
     private var streams: [AsyncThrowingStream<SessionUpdate, Error>.Continuation] = []
 
@@ -17,6 +21,65 @@ private actor FakeDevices {
 
     func failConnects() {
         connectFailure = true
+    }
+
+    func failStore() {
+        storeFailure = true
+    }
+
+    /// Changes which paired devices the network shows, and tells watchers.
+    func show(_ devices: Set<String>?) {
+        reachable = devices
+        if let snapshot {
+            for watcher in watchers {
+                watcher.yield(snapshot)
+            }
+        }
+    }
+
+    /// Ends every running browse, as a transport failure would.
+    func endBrowse() {
+        for watcher in watchers {
+            watcher.finish()
+        }
+        watchers = []
+    }
+
+    func pairedDevices() throws -> [DeviceSummary] {
+        entries.append("read store")
+        if storeFailure {
+            throw DeviceHubError.corruptPairingRecord
+        }
+        return ["a", "b"].map { summary($0, reachable: false) }
+    }
+
+    func watch(_ watcher: AsyncStream<[DeviceSummary]>.Continuation) {
+        entries.append("browse")
+        watchers.append(watcher)
+        if let snapshot {
+            watcher.yield(snapshot)
+        }
+    }
+
+    func stoppedWatching() {
+        entries.append("browse stopped")
+    }
+
+    private var snapshot: [DeviceSummary]? {
+        reachable.map { reachable in
+            ["a", "b"].map { summary($0, reachable: reachable.contains($0)) }
+        }
+    }
+
+    private nonisolated func summary(_ id: String, reachable: Bool) -> DeviceSummary {
+        DeviceSummary(
+            id: DeviceID(rawValue: id),
+            name: "Synthetic iPad \(id)",
+            productType: "iPad0,0",
+            operatingSystemVersion: nil,
+            pairingState: .paired,
+            reachability: reachable ? .reachable : .unavailable
+        )
     }
 
     /// Makes the next connect wait until the returned continuation finishes.
@@ -63,9 +126,38 @@ struct AgentDaemonTests {
     private let devices = FakeDevices()
 
     private func makeDaemon(
+        discoveryWait: Duration = .seconds(5),
         now: @escaping @Sendable () -> Date = { Date() }
     ) -> AgentDaemon {
-        AgentDaemon(connect: { [devices] in try await devices.connect($0) }, now: now)
+        var client = DeviceHubClient()
+        client.connect = { [devices] in try await devices.connect($0) }
+        client.pairedDevices = { [devices] in try await devices.pairedDevices() }
+        client.availability = { [devices] in
+            let (stream, watcher) = AsyncStream<[DeviceSummary]>.makeStream()
+            watcher.onTermination = { reason in
+                if case .cancelled = reason {
+                    Task { await devices.stoppedWatching() }
+                }
+            }
+            Task { await devices.watch(watcher) }
+            return stream
+        }
+        return AgentDaemon(client: client, discoveryWait: discoveryWait, now: now)
+    }
+
+    /// What the transport was asked, without the store reads and the browse.
+    private func sessionEntries() async -> [String] {
+        await devices.entries.filter {
+            !["read store", "browse", "browse stopped"].contains($0)
+        }
+    }
+
+    private func failure(
+        _ code: AgentErrorCode,
+        reason: DeviceHubError
+    ) -> String {
+        let line = AgentReply.failure(AgentError(code, reason: reason)).line
+        return String(bytes: line.dropLast(), encoding: .utf8) ?? ""
     }
 
     private func ask(_ daemon: AgentDaemon, _ json: String) async -> String {
@@ -108,7 +200,7 @@ struct AgentDaemonTests {
 
         #expect(await ask(daemon, connect) == #"{"ok":true}"#)
         #expect(await ask(daemon, connect) == failure(.alreadyConnected))
-        #expect(await devices.entries == ["connect a"])
+        #expect(await sessionEntries() == ["connect a"])
     }
 
     @Test
@@ -118,7 +210,7 @@ struct AgentDaemonTests {
 
         #expect(
             await ask(daemon, #"{"v":1,"verb":"connect","device":"a"}"#)
-                == failure(.connectionFailed)
+                == failure(.connectionFailed, reason: .deviceOffline)
         )
         #expect(
             await ask(daemon, #"{"v":1,"verb":"status","device":"a"}"#)
@@ -173,7 +265,7 @@ struct AgentDaemonTests {
         )
         #expect(await ask(daemon, connect) == #"{"ok":true}"#)
         #expect(
-            await devices.entries
+            await sessionEntries()
                 == ["connect a", "release a", "disconnect a", "connect a"]
         )
     }
@@ -187,7 +279,7 @@ struct AgentDaemonTests {
             daemon,
             #"{"v":1,"verb":"connect","device":"a"}"#
         )
-        while await devices.entries.isEmpty {
+        while await sessionEntries().isEmpty {
             await Task.yield()
         }
         // The connect is still waiting on the transport. A status sent now
@@ -211,7 +303,7 @@ struct AgentDaemonTests {
 
         await daemon.stop()
 
-        let entries = await devices.entries
+        let entries = await sessionEntries()
         for device in ["a", "b"] {
             let release = entries.firstIndex(of: "release \(device)")
             let disconnect = entries.firstIndex(of: "disconnect \(device)")
@@ -225,7 +317,160 @@ struct AgentDaemonTests {
             await ask(daemon, #"{"v":1,"verb":"connect","device":"a"}"#)
                 == failure(.daemonUnavailable)
         )
-        #expect(await devices.entries == entries)
+        #expect(await sessionEntries() == entries)
+    }
+
+    @Test
+    func nothingIsBrowsedOrReadUntilARequestNeedsIt() async {
+        let daemon = makeDaemon()
+
+        _ = await ask(daemon, #"{"v":1,"verb":"status","device":"a"}"#)
+        _ = await ask(daemon, #"{"v":1,"verb":"release","device":"a"}"#)
+
+        #expect(await devices.entries.isEmpty)
+    }
+
+    @Test
+    func devicesListsEveryPairedDeviceAndWhetherTheNetworkShowsIt() async throws {
+        let daemon = makeDaemon()
+        await devices.show(["b"])
+        let request = #"{"v":1,"verb":"devices"}"#
+        let listed =
+            #"{"devices":[{"id":"a","name":"Synthetic iPad a","product_type":"iPad0,0","reachable":false},"#
+                + #"{"id":"b","name":"Synthetic iPad b","product_type":"iPad0,0","reachable":true}],"ok":true}"#
+
+        // The first answer may come from the store, before the browse has
+        // reported; the browse then fills in what the network shows.
+        _ = await ask(daemon, request)
+        var answer = ""
+        var attempts = 0
+        while answer != listed, attempts < 2000 {
+            attempts += 1
+            answer = await ask(daemon, request)
+            try await Task.sleep(for: .milliseconds(1))
+        }
+
+        #expect(answer == listed)
+        #expect(await devices.entries.count(where: { $0 == "browse" }) == 1)
+        #expect(
+            await ask(daemon, #"{"v":1,"verb":"devices","device":"a"}"#)
+                == failure(.badRequest)
+        )
+    }
+
+    @Test
+    func devicesAnswersFromTheStoreBeforeTheBrowseReports() async {
+        let daemon = makeDaemon()
+        await devices.show(nil)
+
+        #expect(
+            await ask(daemon, #"{"v":1,"verb":"devices"}"#)
+                == #"{"devices":[{"id":"a","name":"Synthetic iPad a","product_type":"iPad0,0","reachable":false},"#
+                + #"{"id":"b","name":"Synthetic iPad b","product_type":"iPad0,0","reachable":false}],"ok":true}"#
+        )
+    }
+
+    @Test
+    func anUnreadableStoreIsReported() async {
+        let daemon = makeDaemon()
+        await devices.show(nil)
+        await devices.failStore()
+
+        #expect(
+            await ask(daemon, #"{"v":1,"verb":"devices"}"#)
+                == failure(.storeUnavailable, reason: .corruptPairingRecord)
+        )
+        #expect(
+            await ask(daemon, #"{"v":1,"verb":"connect","device":"a"}"#)
+                == failure(.storeUnavailable, reason: .corruptPairingRecord)
+        )
+    }
+
+    @Test
+    func connectToADeviceThatIsNotPairedFailsAtOnce() async {
+        let daemon = makeDaemon(discoveryWait: .seconds(600))
+
+        #expect(
+            await ask(daemon, #"{"v":1,"verb":"connect","device":"stranger"}"#)
+                == failure(.connectionFailed, reason: .needsPairing)
+        )
+        #expect(await sessionEntries().isEmpty)
+    }
+
+    @Test
+    func connectWaitsForTheNetworkToShowTheDevice() async throws {
+        let daemon = makeDaemon()
+        await devices.show(["b"])
+
+        async let connected = ask(daemon, #"{"v":1,"verb":"connect","device":"a"}"#)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await sessionEntries().isEmpty)
+        await devices.show(["a", "b"])
+
+        #expect(await connected == #"{"ok":true}"#)
+        #expect(await sessionEntries() == ["connect a"])
+    }
+
+    @Test
+    func connectGivesUpWhenTheDeviceNeverAppears() async {
+        let daemon = makeDaemon(discoveryWait: .milliseconds(100))
+        await devices.show(["b"])
+
+        #expect(
+            await ask(daemon, #"{"v":1,"verb":"connect","device":"a"}"#)
+                == failure(.connectionFailed, reason: .deviceOffline)
+        )
+        #expect(await sessionEntries().isEmpty)
+    }
+
+    @Test
+    func stopDoesNotWaitForAConnectThatIsStillLookingForItsDevice() async {
+        let daemon = makeDaemon(discoveryWait: .seconds(4))
+        await devices.show(["b"])
+        async let connected = ask(daemon, #"{"v":1,"verb":"connect","device":"a"}"#)
+        while await !devices.entries.contains("browse") {
+            await Task.yield()
+        }
+
+        let started = ContinuousClock.now
+        await daemon.stop()
+
+        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(await connected == failure(.daemonUnavailable))
+        #expect(await sessionEntries().isEmpty)
+    }
+
+    @Test
+    func aBrowseThatEndedIsStartedAgainByTheNextRequest() async throws {
+        let daemon = makeDaemon()
+        _ = await ask(daemon, #"{"v":1,"verb":"devices"}"#)
+        while await !devices.entries.contains("browse") {
+            await Task.yield()
+        }
+
+        await devices.endBrowse()
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(await ask(daemon, #"{"v":1,"verb":"connect","device":"a"}"#) == #"{"ok":true}"#)
+        #expect(await devices.entries.count(where: { $0 == "browse" }) == 2)
+    }
+
+    @Test
+    func stopEndsTheBrowse() async throws {
+        let daemon = makeDaemon()
+        _ = await ask(daemon, #"{"v":1,"verb":"devices"}"#)
+        while await !devices.entries.contains("browse") {
+            await Task.yield()
+        }
+
+        await daemon.stop()
+
+        var attempts = 0
+        while await !devices.entries.contains("browse stopped"), attempts < 2000 {
+            attempts += 1
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(await devices.entries.contains("browse stopped"))
     }
 
     @Test

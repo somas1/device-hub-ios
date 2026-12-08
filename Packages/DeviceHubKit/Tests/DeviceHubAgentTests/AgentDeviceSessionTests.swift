@@ -212,10 +212,12 @@ struct AgentDeviceSessionTests {
     func aFailedConnectionLeavesNothingOpenAndCanBeRetried() async throws {
         let harness = Harness(connectFailure: .deviceOffline)
 
-        await #expect(throws: AgentError(.connectionFailed)) {
+        // The failure names the transport's reason.
+        let failure = AgentError(.connectionFailed, reason: .deviceOffline)
+        await #expect(throws: failure) {
             try await harness.session.start()
         }
-        await #expect(throws: AgentError(.connectionFailed)) {
+        await #expect(throws: failure) {
             try await harness.session.start()
         }
         #expect(await harness.session.status().phase == .disconnected)
@@ -301,6 +303,9 @@ struct AgentDeviceSessionTests {
 
         harness.send(.ended(.connectionLost))
         try await harness.waitForStatus { $0.phase == .disconnected }
+        // The phase changes as soon as the session is dropped; `stop`
+        // returns once its release and disconnect have finished.
+        await harness.session.stop()
 
         await #expect(throws: AgentError(.notConnected)) {
             try await harness.session.send(Harness.tap)
@@ -318,6 +323,9 @@ struct AgentDeviceSessionTests {
 
         harness.events.continuation.finish()
         try await harness.waitForStatus { $0.phase == .disconnected }
+        // The phase changes as soon as the session is dropped; `stop`
+        // returns once its release and disconnect have finished.
+        await harness.session.stop()
 
         #expect(
             await harness.log.entries

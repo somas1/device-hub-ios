@@ -20,6 +20,8 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
     case daemonRunning = "daemon_running"
     case socketUnavailable = "socket_unavailable"
     case pairingFailed = "pairing_failed"
+    case transportUnavailable = "transport_unavailable"
+    case storeUnavailable = "store_unavailable"
 
     var message: String {
         switch self {
@@ -51,6 +53,10 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
             "The controller's socket directory is unsafe or cannot be used."
         case .pairingFailed:
             "Pairing did not complete."
+        case .transportUnavailable:
+            "The controller's transport could not be built."
+        case .storeUnavailable:
+            "The stored pairings could not be read."
         }
     }
 }
@@ -73,6 +79,7 @@ public struct AgentError: Error, Equatable, Sendable {
 
 /// Verbs the controller understands. Later changes add the input verbs.
 public enum AgentVerb: String, CaseIterable, Sendable {
+    case devices
     case connect
     case disconnect
     case status
@@ -179,6 +186,8 @@ public struct AgentDeviceStatus: Equatable, Sendable {
 public enum AgentReply: Equatable, Sendable {
     case done
     case status(AgentDeviceStatus)
+    /// Every paired device, and whether the network shows it now.
+    case devices([DeviceSummary])
     /// One step of a pairing attempt. Every step but the last is an event
     /// line; `paired` is the command's result.
     case pairing(PairingEvent)
@@ -193,6 +202,15 @@ public enum AgentReply: Equatable, Sendable {
             object["phase"] = status.phase.rawValue
             object["input_enabled"] = status.inputEnabled
             object["frame_age_ms"] = status.frameAgeMilliseconds
+        case let .devices(devices):
+            object["devices"] = devices.map {
+                [
+                    "id": $0.id.rawValue,
+                    "name": $0.name,
+                    "product_type": $0.productType,
+                    "reachable": $0.reachability == .reachable
+                ] as [String: Any]
+            }
         case .pairing(.advertising):
             object = ["event": "advertising"]
         case let .pairing(.waitingForCodeEntry(code)):

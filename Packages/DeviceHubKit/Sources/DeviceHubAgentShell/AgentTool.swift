@@ -121,7 +121,7 @@ public enum AgentTool {
         progress: @escaping @Sendable (Data) -> Void
     ) async throws -> DeviceSummary {
         guard let deviceHub = try? await client() else {
-            throw AgentError(.pairingFailed)
+            throw AgentError(.transportUnavailable)
         }
         let paired: DeviceSummary?
         do {
@@ -161,10 +161,11 @@ public enum AgentTool {
         client: @escaping @Sendable () async throws -> DeviceHubClient,
         stop: AsyncStream<Void>
     ) async throws {
-        // Built once, when the daemon starts. Building it touches no device
-        // and no stored pairing; a build failure fails each `connect`.
-        let deviceHub = Task { try await client() }
-        let daemon = AgentDaemon(connect: { try await deviceHub.value.connect($0) })
+        // Building the transport touches no device and no stored pairing.
+        guard let deviceHub = try? await client() else {
+            throw AgentError(.transportUnavailable)
+        }
+        let daemon = AgentDaemon(client: deviceHub)
         let server = try AgentSocketServer(location: location) {
             await daemon.reply(to: $0).line
         }

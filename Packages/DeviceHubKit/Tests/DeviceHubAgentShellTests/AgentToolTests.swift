@@ -63,6 +63,12 @@ struct AgentToolTests {
                 disconnect: { await log.record("disconnect") }
             )
         }
+        client.pairedDevices = {
+            [syntheticDevice(DeviceID(rawValue: "a"))]
+        }
+        client.availability = {
+            AsyncStream { $0.yield([syntheticDevice(DeviceID(rawValue: "a"))]) }
+        }
         client.pair = { [log, pairing] _ in
             let attempt = AsyncThrowingStream<PairingEvent, Error>.makeStream()
             let forwarding = Task {
@@ -214,22 +220,28 @@ struct AgentToolTests {
     }
 
     @Test
-    func aTransportThatCannotBeBuiltFailsTheConnect() async throws {
-        let serving = Task {
-            await run(["serve"], client: { throw ClientUnavailable() })
-        }
-        var attempts = 0
-        while await run("status", "--device", "a").1 != 0, attempts < 2000 {
-            attempts += 1
-            try await Task.sleep(for: .milliseconds(1))
-        }
+    func theDaemonRefusesToStartWithoutATransport() async {
+        let result = await run(["serve"], client: { throw ClientUnavailable() })
+
+        #expect(result == (failure(.transportUnavailable), 1))
+        #expect(await run("status", "--device", "a").0 == failure(.daemonUnavailable))
+    }
+
+    @Test
+    func devicesAsksTheDaemon() async throws {
+        let serving = try await startServing("--idle-seconds", "600")
 
         #expect(
-            await run("connect", "--device", "a") == (failure(.connectionFailed), 1)
+            await run("devices")
+                == (
+                    #"{"devices":[{"id":"a","name":"Synthetic iPad","product_type":"iPad0,0","reachable":true}],"ok":true}"#
+                        + "\n",
+                    0
+                )
         )
 
         stop.continuation.yield()
-        #expect(await serving.value.1 == 0)
+        _ = await serving.value
     }
 
     @Test
@@ -281,7 +293,7 @@ struct AgentToolTests {
     func aTransportThatCannotBeBuiltFailsThePairing() async {
         let result = await run(["pair"], client: { throw ClientUnavailable() })
 
-        #expect(result == (failure(.pairingFailed), 1))
+        #expect(result == (failure(.transportUnavailable), 1))
     }
 
     @Test

@@ -51,7 +51,7 @@ public actor AgentDeviceSession {
         do {
             session = try await connect(deviceID)
         } catch {
-            throw AgentError(.connectionFailed)
+            throw AgentError(.connectionFailed, reason: error as? DeviceHubError)
         }
         let observer = Task { [weak self] in
             do {
