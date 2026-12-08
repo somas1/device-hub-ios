@@ -15,6 +15,8 @@ public struct AgentScreenshot: Sendable {
     public let orientation: ScreenOrientation
     /// A still screen sends no new frames, so the newest frame may be old.
     public let frameAgeMilliseconds: Int
+    /// What a later touch is mapped against.
+    public let basis: AgentScreenshotBasis
 }
 
 /// Turns a decoded frame into the PNG an agent is given.

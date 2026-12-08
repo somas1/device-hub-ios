@@ -6,7 +6,7 @@ import Foundation
 import Testing
 
 /// Records what the fake transport was asked to do, in order.
-private actor TransportLog {
+actor SessionLog {
     enum Entry: Equatable {
         case command(DeviceCommand)
         case connect
@@ -15,20 +15,50 @@ private actor TransportLog {
 
     private(set) var entries: [Entry] = []
     var commandFailure: DeviceHubError?
+    private var allowed = 0
+    private var laterFailure: DeviceHubError?
 
     func record(_ entry: Entry) throws {
         entries.append(entry)
         if case .command = entry, let commandFailure {
             throw commandFailure
         }
+        if case let .command(command) = entry, command != .releaseAllInput,
+           let laterFailure
+        {
+            allowed -= 1
+            if allowed < 0 {
+                throw laterFailure
+            }
+        }
     }
 
     func failCommands(with error: DeviceHubError?) {
         commandFailure = error
     }
+
+    /// Lets `count` more commands through, then fails every one but the
+    /// release-all barrier.
+    func failCommands(after count: Int, with error: DeviceHubError) {
+        allowed = count
+        laterFailure = error
+    }
 }
 
-private struct Harness {
+final class Sleeps: @unchecked Sendable {
+    private let lock = NSLock()
+    private var durations: [Duration] = []
+
+    var all: [Duration] {
+        lock.withLock { durations }
+    }
+
+    func add(_ duration: Duration) {
+        lock.withLock { durations.append(duration) }
+    }
+}
+
+struct SessionHarness {
     static let deviceID = DeviceID(rawValue: "synthetic-device")
     static let time = Date(timeIntervalSince1970: 9000)
     static let tap = DeviceCommand.tap(TargetPixelPoint(x: 10, y: 20))
@@ -40,10 +70,15 @@ private struct Harness {
     let events = AsyncThrowingStream<SessionUpdate, Error>.makeStream()
     let frames = AsyncStream<RemoteDisplayFrame>.makeStream()
     let generation = SessionGeneration(rawValue: Self.uuid(1))
-    let log = TransportLog()
+    let log = SessionLog()
+    /// Every pause a gesture asked for, in order. Nothing really waits.
+    let sleeps = Sleeps()
     let session: AgentDeviceSession
 
-    init(connectFailure: DeviceHubError? = nil) {
+    init(
+        connectFailure: DeviceHubError? = nil,
+        duringSleep: @escaping @Sendable () async -> Void = {}
+    ) {
         let events = events
         let frames = frames
         let generation = generation
@@ -71,7 +106,11 @@ private struct Harness {
                     disconnect: { try await log.record(.disconnect) }
                 )
             },
-            now: { Self.time }
+            now: { Self.time },
+            sleep: { [sleeps] in
+                sleeps.add($0)
+                await duringSleep()
+            }
         )
     }
 
@@ -146,7 +185,7 @@ private struct Harness {
 struct AgentDeviceSessionTests {
     @Test
     func nothingIsOpenBeforeStart() async {
-        let harness = Harness()
+        let harness = SessionHarness()
 
         #expect(
             await harness.session.status()
@@ -157,7 +196,7 @@ struct AgentDeviceSessionTests {
                 )
         )
         await #expect(throws: AgentError(.notConnected)) {
-            try await harness.session.send(Harness.tap)
+            try await harness.session.send(SessionHarness.tap)
         }
         await #expect(throws: AgentError(.notConnected)) {
             try await harness.session.release()
@@ -167,22 +206,22 @@ struct AgentDeviceSessionTests {
 
     @Test
     func inputIsRefusedUntilSessionFrameAndInputAreAllReady() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
 
         await #expect(throws: AgentError(.notReady)) {
-            try await harness.session.send(Harness.tap)
+            try await harness.session.send(SessionHarness.tap)
         }
         harness.send(.phaseChanged(.ready))
         harness.send(.hidReadinessChanged(.ready))
         try await harness.waitForStatus { $0.phase == .connected }
         await #expect(throws: AgentError(.notReady)) {
-            try await harness.session.send(Harness.tap)
+            try await harness.session.send(SessionHarness.tap)
         }
 
         try harness.show(frame: 1)
         try await harness.waitForStatus(\.inputEnabled)
-        try await harness.session.send(Harness.tap)
+        try await harness.session.send(SessionHarness.tap)
 
         #expect(
             await harness.session.status()
@@ -193,22 +232,22 @@ struct AgentDeviceSessionTests {
                 )
         )
         #expect(
-            await harness.log.entries == [.connect, .command(Harness.tap)]
+            await harness.log.entries == [.connect, .command(SessionHarness.tap)]
         )
     }
 
     @Test
     func aReconnectClosesTheGateAndReplaysNothing() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
         try harness.makeReady()
         try await harness.waitForStatus(\.inputEnabled)
-        let next = SessionGeneration(rawValue: Harness.uuid(2))
+        let next = SessionGeneration(rawValue: SessionHarness.uuid(2))
 
         harness.send(.reconnected(next))
         try await harness.waitForStatus { $0.phase == .connecting }
         await #expect(throws: AgentError(.notReady)) {
-            try await harness.session.send(Harness.tap)
+            try await harness.session.send(SessionHarness.tap)
         }
         // A late event from the old connection must not reopen the gate.
         try harness.show(frame: 2)
@@ -220,7 +259,7 @@ struct AgentDeviceSessionTests {
 
     @Test
     func aSecondStartIsRefusedWhileASessionIsOpen() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
 
         await #expect(throws: AgentError(.alreadyConnected)) {
@@ -231,7 +270,7 @@ struct AgentDeviceSessionTests {
 
     @Test
     func aFailedConnectionLeavesNothingOpenAndCanBeRetried() async throws {
-        let harness = Harness(connectFailure: .deviceOffline)
+        let harness = SessionHarness(connectFailure: .deviceOffline)
 
         // The failure names the transport's reason.
         let failure = AgentError(.connectionFailed, reason: .deviceOffline)
@@ -247,7 +286,7 @@ struct AgentDeviceSessionTests {
 
     @Test
     func releaseIsSentEvenWhenTheInputGateIsClosed() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
 
         try await harness.session.release()
@@ -259,7 +298,7 @@ struct AgentDeviceSessionTests {
 
     @Test
     func aFailedReleaseIsReported() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
         await harness.log.failCommands(with: .connectionLost)
 
@@ -270,20 +309,20 @@ struct AgentDeviceSessionTests {
 
     @Test
     func aTransportFailureWhileSendingIsReportedWithoutDetail() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
         try harness.makeReady()
         try await harness.waitForStatus(\.inputEnabled)
         await harness.log.failCommands(with: .connectionLost)
 
         await #expect(throws: AgentError(.sendFailed)) {
-            try await harness.session.send(Harness.tap)
+            try await harness.session.send(SessionHarness.tap)
         }
     }
 
     @Test
     func stopReleasesInputThenDisconnectsExactlyOnce() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
         try harness.makeReady()
         try await harness.waitForStatus(\.inputEnabled)
@@ -297,13 +336,13 @@ struct AgentDeviceSessionTests {
         )
         #expect(await harness.session.status().phase == .disconnected)
         await #expect(throws: AgentError(.notConnected)) {
-            try await harness.session.send(Harness.tap)
+            try await harness.session.send(SessionHarness.tap)
         }
     }
 
     @Test
     func stopStillDisconnectsWhenReleaseFails() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
         await harness.log.failCommands(with: .connectionLost)
 
@@ -317,7 +356,7 @@ struct AgentDeviceSessionTests {
 
     @Test
     func aSessionThatEndsIsReleasedTornDownAndCanBeStartedAgain() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
         try harness.makeReady()
         try await harness.waitForStatus(\.inputEnabled)
@@ -329,7 +368,7 @@ struct AgentDeviceSessionTests {
         await harness.session.stop()
 
         await #expect(throws: AgentError(.notConnected)) {
-            try await harness.session.send(Harness.tap)
+            try await harness.session.send(SessionHarness.tap)
         }
         #expect(
             await harness.log.entries
@@ -339,7 +378,7 @@ struct AgentDeviceSessionTests {
 
     @Test
     func aFinishedEventStreamCountsAsAnEndedSession() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
 
         harness.events.continuation.finish()
@@ -356,7 +395,7 @@ struct AgentDeviceSessionTests {
 
     @Test
     func aScreenshotNeedsAnOpenSessionAndAFrame() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         await #expect(throws: AgentError(.notConnected)) {
             try await harness.session.screenshot(maxWidth: nil)
         }
@@ -370,13 +409,13 @@ struct AgentDeviceSessionTests {
 
     @Test
     func aScreenshotIsTheNewestFrameWithItsSizeOrientationAndAge() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
         try harness.frames.continuation.yield(
             syntheticFrame(
                 width: 40, height: 20, turn: .clockwise,
                 generation: harness.generation,
-                receivedAt: Harness.time.addingTimeInterval(-0.25)
+                receivedAt: SessionHarness.time.addingTimeInterval(-0.25)
             )
         )
 
@@ -394,12 +433,12 @@ struct AgentDeviceSessionTests {
 
     @Test
     func aFrameFromAnotherConnectionIsNeverShown() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
         try harness.frames.continuation.yield(
             syntheticFrame(
                 width: 4, height: 2,
-                generation: SessionGeneration(rawValue: Harness.uuid(2))
+                generation: SessionGeneration(rawValue: SessionHarness.uuid(2))
             )
         )
         // Long enough for the session to have looked at the frame.
@@ -412,7 +451,7 @@ struct AgentDeviceSessionTests {
 
     @Test
     func aClosedSessionKeepsNoFrame() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
         try harness.frames.continuation.yield(
             syntheticFrame(width: 4, height: 2, generation: harness.generation)
@@ -428,11 +467,11 @@ struct AgentDeviceSessionTests {
 
     @Test
     func aReconnectLeavesNoScreenshotUntilANewFrameArrives() async throws {
-        let harness = Harness()
+        let harness = SessionHarness()
         try await harness.session.start()
         try harness.show(frame: 1)
         _ = try await harness.waitForScreenshot()
-        let next = SessionGeneration(rawValue: Harness.uuid(2))
+        let next = SessionGeneration(rawValue: SessionHarness.uuid(2))
 
         harness.send(.reconnected(next))
         try await harness.waitForStatus { $0.frameAgeMilliseconds == nil }

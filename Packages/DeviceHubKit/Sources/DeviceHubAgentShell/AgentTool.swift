@@ -15,6 +15,15 @@ private enum AgentCommand {
         guard let name = rest.popFirst() else {
             throw AgentError(.badRequest)
         }
+        // Plain numbers come first: the points a touch verb is given.
+        var points: [Int] = []
+        while let next = rest.first, !next.hasPrefix("--") {
+            guard let number = Int(next) else {
+                throw AgentError(.badRequest)
+            }
+            points.append(number)
+            rest.removeFirst()
+        }
         var options: [String: String] = [:]
         while let flag = rest.popFirst() {
             guard
@@ -24,6 +33,15 @@ private enum AgentCommand {
             else {
                 throw AgentError(.badRequest)
             }
+        }
+
+        let pointNames: [String] = switch name {
+        case "tap": ["x", "y"]
+        case "swipe", "drag": ["x1", "y1", "x2", "y2"]
+        default: []
+        }
+        guard points.count == pointNames.count else {
+            throw AgentError(.badRequest)
         }
 
         if name == "serve" {
@@ -46,11 +64,19 @@ private enum AgentCommand {
         }
         var request: [String: Any] = ["v": AgentRequest.version, "verb": name]
         request["device"] = options.removeValue(forKey: "device")
-        if let width = options.removeValue(forKey: "max-width") {
-            guard let width = Int(width) else {
-                throw AgentError(.badRequest)
+        for (name, value) in zip(pointNames, points) {
+            request[name] = value
+        }
+        // The daemon decides which verbs may carry which number.
+        for (option, field) in [
+            ("max-width", "max_width"), ("ms", "duration_ms"), ("hold-ms", "hold_ms")
+        ] {
+            if let text = options.removeValue(forKey: option) {
+                guard let number = Int(text) else {
+                    throw AgentError(.badRequest)
+                }
+                request[field] = number
             }
-            request["max_width"] = width
         }
         guard options.isEmpty else {
             throw AgentError(.badRequest)

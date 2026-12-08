@@ -5,7 +5,7 @@ import Foundation
 import Testing
 
 /// Fake image store: remembers what it was given, or refuses.
-private final class SavedImages: @unchecked Sendable {
+final class SavedImages: @unchecked Sendable {
     private let lock = NSLock()
     private var failing = false
     private var images: [String: Data] = [:]
@@ -30,7 +30,7 @@ private final class SavedImages: @unchecked Sendable {
 }
 
 /// Fake transport for several devices: records what was asked, in order.
-private actor FakeDevices {
+actor FakeDevices {
     private(set) var entries: [String] = []
     private var connectFailure = false
     private var storeFailure = false
@@ -50,6 +50,19 @@ private actor FakeDevices {
 
     func record(_ entry: String) {
         entries.append(entry)
+    }
+
+    func clearEntries() {
+        entries = []
+    }
+
+    /// Tells every open session that it and its input are ready.
+    func makeReady() {
+        let generation = SessionGeneration(rawValue: Self.sessionID)
+        for stream in streams {
+            stream.yield(SessionUpdate(generation: generation, event: .phaseChanged(.ready)))
+            stream.yield(SessionUpdate(generation: generation, event: .hidReadinessChanged(.ready)))
+        }
     }
 
     func failConnects() {
@@ -160,10 +173,10 @@ private actor FakeDevices {
 }
 
 struct AgentDaemonTests {
-    private let devices = FakeDevices()
-    private let saved = SavedImages()
+    let devices = FakeDevices()
+    let saved = SavedImages()
 
-    private func makeDaemon(
+    func makeDaemon(
         discoveryWait: Duration = .seconds(5),
         now: @escaping @Sendable () -> Date = { Date() }
     ) -> AgentDaemon {
@@ -189,7 +202,7 @@ struct AgentDaemonTests {
     }
 
     /// What the transport was asked, without the store reads and the browse.
-    private func sessionEntries() async -> [String] {
+    func sessionEntries() async -> [String] {
         await devices.entries.filter {
             !["read store", "browse", "browse stopped"].contains($0)
         }
@@ -203,12 +216,12 @@ struct AgentDaemonTests {
         return String(bytes: line.dropLast(), encoding: .utf8) ?? ""
     }
 
-    private func ask(_ daemon: AgentDaemon, _ json: String) async -> String {
+    func ask(_ daemon: AgentDaemon, _ json: String) async -> String {
         let line = await daemon.reply(to: Data(json.utf8)).line
         return String(bytes: line.dropLast(), encoding: .utf8) ?? ""
     }
 
-    private func failure(_ code: AgentErrorCode) -> String {
+    func failure(_ code: AgentErrorCode) -> String {
         let line = AgentReply.failure(AgentError(code)).line
         return String(bytes: line.dropLast(), encoding: .utf8) ?? ""
     }
@@ -590,6 +603,8 @@ struct AgentDaemonTests {
         }
 
         #expect(reply == failure(.screenshotFailed))
+        let touch = await ask(daemon, #"{"v":1,"verb":"tap","x":1,"y":1}"#)
+        #expect(touch == failure(.noScreenshot))
     }
 }
 

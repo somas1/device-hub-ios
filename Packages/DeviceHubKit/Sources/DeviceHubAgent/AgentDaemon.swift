@@ -201,19 +201,45 @@ public actor AgentDaemon {
         case .release:
             try await openSession(request.device).1.release()
             return .done
+        case .tap:
+            try await openSession(request.device).1
+                .tap(pixel(request, .x, .y))
+            return .done
+        case .swipe, .drag:
+            // A drag holds before it moves; a swipe does not.
+            let isDrag = request.verb == .drag
+            try await openSession(request.device).1.drag(
+                from: pixel(request, .x1, .y1),
+                to: pixel(request, .x2, .y2),
+                duration: .milliseconds(request.numbers[.durationMs] ?? (isDrag ? 600 : 300)),
+                hold: .milliseconds(isDrag ? request.numbers[.holdMs] ?? 500 : 0)
+            )
+            return .done
         case .screenshot:
             let (device, session) = try await openSession(request.device)
-            let screenshot = try await session.screenshot(maxWidth: request.maxWidth)
-            guard let path = try? saveImage(device, screenshot.png) else {
-                throw AgentError(.screenshotFailed)
+            return try await session.screenshot(maxWidth: request.maxWidth) { [saveImage] screenshot in
+                guard let path = try? saveImage(device, screenshot.png) else {
+                    throw AgentError(.screenshotFailed)
+                }
+                return .screenshot(
+                    path: path,
+                    size: screenshot.size,
+                    orientation: screenshot.orientation,
+                    frameAgeMilliseconds: screenshot.frameAgeMilliseconds
+                )
             }
-            return .screenshot(
-                path: path,
-                size: screenshot.size,
-                orientation: screenshot.orientation,
-                frameAgeMilliseconds: screenshot.frameAgeMilliseconds
-            )
         }
+    }
+
+    private func pixel(
+        _ request: AgentRequest,
+        _ x: AgentNumber,
+        _ y: AgentNumber
+    ) throws -> AgentPixel {
+        guard let x = request.numbers[x], let y = request.numbers[y] else {
+            throw AgentError(.badRequest)
+        }
+        return AgentPixel(x: x, y: y)
     }
 
     /// The named device's session, or the only open one when none is named.
