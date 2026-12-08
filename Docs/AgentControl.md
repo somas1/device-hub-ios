@@ -3,8 +3,9 @@
 Status: **in progress**. Steps 1 to 3 of [Order of work](#order-of-work) are
 in the tree, and so is step 4: `dh-agent pair` runs a pairing attempt,
 `dh-agent serve` runs the daemon, and `devices`, `connect`, `disconnect`,
-`status`, and `release` reach it over its socket. Nothing here has been run
-against a device yet, so whether a session really opens is still unproven.
+`status`, and `release` reach it over its socket. Pairing, discovery, and
+opening a session have each been run once against one iPad; nothing else
+has been tried on a device.
 This document records the design that the remaining pull requests build,
 one topic at a time.
 
