@@ -3,10 +3,13 @@ import DeviceHubLive
 import DeviceHubTransport
 import Foundation
 
-// The process around `AgentTool`: signals in, one line of JSON out.
+// The process around `AgentTool`: signals or stdin in, JSON lines out.
 
 let (stop, stopSignal) = AsyncStream<Void>.makeStream()
-let signalSources = [SIGINT, SIGTERM].map { number in
+let arguments = Array(CommandLine.arguments.dropFirst())
+// MCP exits on EOF and uses the default signal actions.
+let signalNumbers = arguments.first == "mcp" ? [] : [SIGINT, SIGTERM]
+let signalSources = signalNumbers.map { number in
     // The default action would end the process before input is released.
     signal(number, SIG_IGN)
     // Top-level code is main-actor code, so its handler must run on the
@@ -22,7 +25,7 @@ let location = ProcessInfo.processInfo.environment["DH_AGENT_SOCKET_DIRECTORY"]
     .map { AgentSocketLocation(directory: URL(filePath: $0)) } ?? .standard
 
 let result = await AgentTool.run(
-    arguments: Array(CommandLine.arguments.dropFirst()),
+    arguments: arguments,
     location: location,
     client: { @MainActor in
         try AgentLiveClient.make(
@@ -35,6 +38,7 @@ let result = await AgentTool.run(
         )
     },
     stop: stop,
+    readInput: { Swift.readLine() },
     progress: { FileHandle.standardOutput.write($0) }
 )
 FileHandle.standardOutput.write(result.output)

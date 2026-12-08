@@ -7,6 +7,7 @@ import Foundation
 private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, CustomStringConvertible {
     case serve(idleSeconds: Int)
     case pair
+    case mcp
     /// One request line for the daemon.
     case request(Data)
 
@@ -37,11 +38,11 @@ private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, Cust
             self = .serve(idleSeconds: seconds)
             return
         }
-        if name == "pair" {
+        if name == "pair" || name == "mcp" {
             guard options.isEmpty else {
                 throw AgentError(.badRequest)
             }
-            self = .pair
+            self = name == "pair" ? .pair : .mcp
             return
         }
         guard AgentVerb(rawValue: name) != nil else {
@@ -126,7 +127,7 @@ private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, Cust
 /// `main` passes in its arguments and signals and prints the result.
 public enum AgentTool {
     public struct Result: Equatable, Sendable {
-        /// Exactly one line of JSON.
+        /// The final JSON line. MCP streams its replies through `progress`.
         public let output: Data
         public let exitCode: Int32
     }
@@ -137,12 +138,14 @@ public enum AgentTool {
     ///
     /// `client` builds the transport. Only `serve` and `pair` call it; the
     /// other commands talk to the daemon. `progress` receives the lines a
-    /// command prints before its result.
+    /// command prints before its result. MCP reads with `readInput` until
+    /// it returns nil and sends each reply through `progress`.
     public static func run(
         arguments: [String],
         location: AgentSocketLocation = .standard,
         client: @escaping @Sendable () async throws -> DeviceHubClient,
         stop: AsyncStream<Void>,
+        readInput: @Sendable () -> String? = { nil },
         progress: @escaping @Sendable (Data) -> Void = { _ in }
     ) async -> Result {
         do {
@@ -168,6 +171,18 @@ public enum AgentTool {
                     output: AgentReply.pairing(.paired(device)).line,
                     exitCode: 0
                 )
+            case .mcp:
+                while let line = readInput() {
+                    let reply = await AgentMCPServer.reply(
+                        to: line,
+                        send: { try await AgentSocketClient.send($0, to: location) },
+                        readFile: { try Data(contentsOf: URL(filePath: $0)) }
+                    )
+                    if let reply {
+                        progress(reply)
+                    }
+                }
+                return Result(output: Data(), exitCode: 0)
             case let .request(line):
                 let reply = try await AgentSocketClient.send(line, to: location)
                 let object = try? JSONSerialization.jsonObject(with: reply)

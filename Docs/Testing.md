@@ -40,7 +40,7 @@ uses no simulator and no device, and it is part of `mise run test`. The test
 bundle links the macOS slice of the Rust XCFramework, so the run also proves
 that slice links.
 
-The same run builds the `dh-agent` tool and runs the real process twice:
+The same run builds the `dh-agent` tool and checks the real process:
 
 - once with a verb it does not have, which it refuses before it touches a
   socket or a device;
@@ -48,7 +48,10 @@ The same run builds the `dh-agent` tool and runs the real process twice:
   with `SIGTERM`. The daemon must exit with status `0`, print one success
   line, and remove its socket. Only a real process can show that the
   signal path works. The script sends it only `status`, so it reads no
-  stored pairing, starts no network browse, and reaches no device.
+  stored pairing, starts no network browse, and reaches no device;
+- once as an MCP server with no daemon running. The script sends
+  `initialize` and `tools/list`, closes stdin, and checks two reply lines,
+  all 12 tools, exit status `0`, and empty stderr.
 
 The script never runs `dh-agent pair`: pairing advertises on the network and
 writes to the login Keychain. The package tests drive it with a test
@@ -76,6 +79,14 @@ exercise the adapter against the same US-layout map the native encoder uses.
 Button tests check all six tap mappings in fake sessions, strict request
 fields, and refusal without replay when input is unavailable. CLI tests use
 a local socket to check that invalid arguments return usage before sending.
+
+`AgentMCPServerTests` feed JSON lines directly into the MCP translator
+with injected daemon and file operations. They cover version negotiation,
+tool schemas and daemon requests, fixed errors, and screenshot image and
+metadata delivery with the file path omitted. An `AgentToolTests` case
+runs the MCP loop through EOF against the real Unix socket daemon with a
+fake transport, checking initialization, tool discovery, and a `devices`
+call. The test fails if the MCP command tries to build its own transport.
 
 Run `mise run setup` in a new checkout or worktree before this task. If
 Xcode plans a build while `Rust/Artifacts/DeviceHubFFI.xcframework` is

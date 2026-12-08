@@ -99,6 +99,33 @@ Available tasks:
 
 Run `mise tasks` for the full task list.
 
+## Use the Mac controller from an AI coding agent
+
+After `mise run setup`, run `mise run test:live-macos` to build the Mac tool.
+Find `dh-agent` in `Build/Products/Debug` under the task's DerivedData
+directory. Substitute the binary's absolute path in your client's setup.
+
+For Claude Code, run
+
+```sh
+claude mcp add device-hub -- /path/to/dh-agent mcp
+```
+
+For Codex, add this table to `~/.codex/config.toml`
+
+```toml
+[mcp_servers.device-hub]
+command = "/path/to/dh-agent"
+args = ["mcp"]
+```
+
+Run `dh-agent pair` once for the device and leave `dh-agent serve` running
+on the Mac. In the client, use `devices` to find the paired device,
+`connect` with its ID, then `screenshot` and the input tools.
+
+An agent connected this way can see the screen and send input to the paired
+device. See the [controller safety model](Docs/AgentControl.md#safety-model).
+
 ## Private builds.lan releases
 
 Create a signed, ad hoc IPA and publish it to the same Builds.lan service used

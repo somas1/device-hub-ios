@@ -4,6 +4,7 @@ import DeviceHubAgentShell
 import DeviceHubClient
 import DeviceHubCore
 import Foundation
+import Synchronization
 import Testing
 
 /// Records what the fake transport was asked to do, in order.
@@ -278,6 +279,50 @@ struct AgentToolTests {
 
         stop.continuation.yield()
         _ = await serving.value
+    }
+
+    @Test
+    func mcpListsToolsAndCallsTheSocketWithoutBuildingATransport() async throws {
+        let serving = try await startServing("--idle-seconds", "600")
+        let replies = Lines()
+        let input = Mutex([
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+            #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"devices"}}"#
+        ][...])
+        let result = await AgentTool.run(
+            arguments: ["mcp"],
+            location: location,
+            client: {
+                Issue.record("mcp tried to build the transport")
+                throw ClientUnavailable()
+            },
+            stop: stop.stream,
+            readInput: { input.withLock { $0.popFirst() } },
+            progress: { replies.append($0) }
+        )
+        stop.continuation.yield()
+        _ = await serving.value
+
+        #expect(result.exitCode == 0)
+        #expect(result.output.isEmpty)
+        let messages = try replies.all.map {
+            try #require(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
+        }
+        #expect(messages.compactMap { $0["id"] as? Int } == [1, 2, 3])
+        try #require(messages.count == 3)
+        let initResult = try #require(messages[0]["result"] as? [String: Any])
+        #expect(initResult["protocolVersion"] as? String == "2025-06-18")
+        let list = try #require(messages[1]["result"] as? [String: Any])
+        #expect((list["tools"] as? [[String: Any]])?.count == 12)
+        let call = try #require(messages[2]["result"] as? [String: Any])
+        let items = try #require(call["content"] as? [[String: String]])
+        let text = try #require(items.first?["text"])
+        let roster = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        let devices = try #require(roster["devices"] as? [[String: Any]])
+        #expect(devices.compactMap { $0["id"] as? String } == ["a"])
+        #expect(await log.entries.isEmpty)
     }
 
     @Test
