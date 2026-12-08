@@ -1,13 +1,12 @@
 # Agent control
 
 Status: **in progress**. Steps 1 to 3 of [Order of work](#order-of-work) are
-in the tree, and so is most of step 4: `dh-agent pair` runs a pairing
-attempt, `dh-agent serve` runs the daemon, and `connect`, `disconnect`,
-`status`, and `release` reach it over its socket. The daemon does not look
-for devices on the network yet, so `connect` still answers
-`connection_failed`; that is the next change. Nothing here has been run
-against a device yet. This document records the design that the remaining
-pull requests build, one topic at a time.
+in the tree, and so is step 4: `dh-agent pair` runs a pairing attempt,
+`dh-agent serve` runs the daemon, and `devices`, `connect`, `disconnect`,
+`status`, and `release` reach it over its socket. Nothing here has been run
+against a device yet, so whether a session really opens is still unproven.
+This document records the design that the remaining pull requests build,
+one topic at a time.
 
 ## Goal
 
@@ -135,9 +134,9 @@ contents, or addresses. Only `pair` prints anything before its result.
 | Command | Effect |
 | --- | --- |
 | `dh-agent serve [--idle-seconds N]` | Run the daemon in the foreground until signalled or idle. The default idle timeout is 900 seconds. |
-| `dh-agent connect --device ID` | Open the session for one device and wait until it is open or has failed. |
+| `dh-agent connect --device ID` | Open the session for one paired device. Waits up to 10 seconds for the network to show the device, then until the session is open or has failed. |
 | `dh-agent disconnect [--device ID]` | Release input, then close the device's session. |
-| `dh-agent devices` | List paired devices and whether each is reachable and allowed. |
+| `dh-agent devices` | List paired devices and whether the network shows each one now. Whether a device is allowed comes with the allowlist. |
 | `dh-agent pair` | Run one explicit pairing attempt and print the code to enter on the target. See [Pairing and identity](#pairing-and-identity). |
 | `dh-agent status [--device ID]` | Report session phase and whether input is enabled. |
 | `dh-agent screenshot [--max-width N]` | Write the current upright image as a PNG and report its path, width, height, and orientation. |
@@ -155,6 +154,29 @@ one device has an open session; `connect` always needs it.
 
 A session is opened only by an explicit `connect`. The daemon never opens
 one on its own, and it does not reopen a session that has ended.
+
+### Finding devices
+
+The transport can open a session only for a device its network browse has
+found and authenticated. The daemon starts that browse with the first
+`devices` or `connect` request, and not before: a daemon that is only asked
+for `status` reads no stored pairing and sends nothing on the network. The
+browse then runs until the daemon stops. If the transport ends it, the next
+`devices` or `connect` starts a new one.
+
+`devices` answers at once with what is known:
+
+```json
+{"devices": [{"id": "…", "name": "…", "product_type": "…", "reachable": true}], "ok": true}
+```
+
+Right after the browse starts, a device that is present may still be listed
+with `"reachable": false`. `connect` therefore waits for the device itself:
+a device that is not paired fails at once with reason `needs_pairing`, and
+a paired device that the network does not show within 10 seconds fails with
+reason `device_offline`. Requests run one after another, so other requests
+wait during that time. Shutdown does not wait: a `connect` that is still
+looking for its device is refused as soon as the daemon is told to stop.
 
 ### Socket protocol
 
@@ -200,10 +222,12 @@ A failure reply names one code from a fixed list. The codes so far:
 | `daemon_running` | `serve` was asked to start while a daemon is already running. |
 | `socket_unavailable` | The socket directory is unsafe, or its path is too long. |
 | `pairing_failed` | The pairing attempt ended without a paired device, or was stopped. |
+| `transport_unavailable` | `serve` or `pair` could not build the transport, so it did not start. |
+| `store_unavailable` | The stored pairings could not be read. |
 
 A failure that came from the transport also carries `"reason"`, one name
 from the transport's own fixed list of errors, for example
-`"incorrect_pairing_code"` or `"pairing_timed_out"`.
+`"incorrect_pairing_code"`, `"needs_pairing"`, or `"device_offline"`.
 
 ### MCP tools
 

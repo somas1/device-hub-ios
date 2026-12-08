@@ -7,22 +7,38 @@ import Foundation
 /// Requests are answered strictly one after another, in the order they
 /// arrive. After `stop()` every request is refused, so a request that was
 /// already on its way cannot open a session behind the shutdown.
+///
+/// The transport can open a session only for a device its network browse
+/// has found. The daemon starts that browse with the first `devices` or
+/// `connect` request, never before, and keeps it until `stop()`.
 public actor AgentDaemon {
-    private let connect: @Sendable (DeviceID) async throws -> DeviceSession
+    private let client: DeviceHubClient
+    private let discoveryWait: Duration
     private let now: @Sendable () -> Date
 
+    private var browse: Task<Void, Never>?
+    /// The newest availability snapshot: every paired device, and whether
+    /// the network shows it. `nil` until the browse first reports.
+    private var seen: [DeviceSummary]?
+
     private var isStopped = false
+    /// Set as soon as `stop()` is called, before its turn in the queue.
+    private var isStopping = false
     private var lastRequest: Date
     private var sessions: [DeviceID: AgentDeviceSession] = [:]
     // ponytail: one queue for all devices, so a slow connect delays requests
     // for other devices too. Use one queue per device if that matters.
     private var tail: Task<Void, Never>?
 
+    /// `discoveryWait` is how long `connect` waits for the network to show
+    /// a paired device before it gives up.
     public init(
-        connect: @escaping @Sendable (DeviceID) async throws -> DeviceSession,
+        client: DeviceHubClient,
+        discoveryWait: Duration = .seconds(10),
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
-        self.connect = connect
+        self.client = client
+        self.discoveryWait = discoveryWait
         self.now = now
         lastRequest = now()
     }
@@ -49,6 +65,9 @@ public actor AgentDaemon {
     /// Releases input and disconnects every session, after any request that
     /// is already running. Later requests are refused.
     public func stop() async {
+        // A connect that is still waiting for its device gives up now, so
+        // shutdown is not held up by it.
+        isStopping = true
         _ = await enqueue {
             await self.stopSessions()
             return .done
@@ -66,8 +85,62 @@ public actor AgentDaemon {
         return await task.value
     }
 
+    private func startBrowse() {
+        guard browse == nil else {
+            return
+        }
+        browse = Task { [weak self, availability = client.availability] in
+            for await snapshot in availability() {
+                await self?.browseReported(snapshot)
+            }
+            // The transport ended the browse. The next request starts one.
+            if !Task.isCancelled {
+                await self?.browseReported(nil)
+            }
+        }
+    }
+
+    private func browseReported(_ snapshot: [DeviceSummary]?) {
+        seen = snapshot
+        if snapshot == nil {
+            browse = nil
+        }
+    }
+
+    private func pairedDevices() async throws -> [DeviceSummary] {
+        do {
+            return try await client.pairedDevices()
+        } catch {
+            throw AgentError(.storeUnavailable, reason: error as? DeviceHubError)
+        }
+    }
+
+    /// Returns once the browse shows a paired device as reachable.
+    private func waitUntilReachable(_ device: DeviceID) async throws {
+        guard try await pairedDevices().contains(where: { $0.id == device })
+        else {
+            throw AgentError(.connectionFailed, reason: .needsPairing)
+        }
+        let deadline = ContinuousClock.now + discoveryWait
+        // ponytail: polls the newest snapshot. Wake on each snapshot
+        // instead if the wait granularity ever matters.
+        while seen?.contains(where: {
+            $0.id == device && $0.reachability == .reachable
+        }) != true {
+            guard !isStopping else {
+                throw AgentError(.daemonUnavailable)
+            }
+            guard ContinuousClock.now < deadline else {
+                throw AgentError(.connectionFailed, reason: .deviceOffline)
+            }
+            startBrowse()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     private func stopSessions() async {
         isStopped = true
+        browse?.cancel()
         for session in sessions.values {
             await session.stop()
         }
@@ -79,15 +152,29 @@ public actor AgentDaemon {
             throw AgentError(.daemonUnavailable)
         }
         switch request.verb {
+        case .devices:
+            guard request.device == nil else {
+                throw AgentError(.badRequest)
+            }
+            startBrowse()
+            if let seen {
+                return .devices(seen)
+            }
+            return try await .devices(pairedDevices())
         case .connect:
             guard let device = request.device else {
                 throw AgentError(.deviceRequired)
             }
             let session = sessions[device] ?? AgentDeviceSession(
                 deviceID: device,
-                connect: connect,
+                connect: client.connect,
                 now: now
             )
+            guard await session.status().phase == .disconnected else {
+                throw AgentError(.alreadyConnected)
+            }
+            startBrowse()
+            try await waitUntilReachable(device)
             sessions[device] = session
             try await session.start()
             return .done

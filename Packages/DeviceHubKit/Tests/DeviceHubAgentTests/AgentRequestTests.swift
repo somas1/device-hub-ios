@@ -113,6 +113,25 @@ struct AgentRequestTests {
     }
 
     @Test
+    func aDeviceListNamesEachDeviceAndWhetherItIsReachable() {
+        let device = DeviceSummary(
+            id: DeviceID(rawValue: "device-a"),
+            name: "Synthetic iPad",
+            productType: "iPad0,0",
+            operatingSystemVersion: nil,
+            pairingState: .paired,
+            reachability: .unavailable
+        )
+
+        #expect(text(AgentReply.devices([]).line) == "{\"devices\":[],\"ok\":true}\n")
+        #expect(
+            text(AgentReply.devices([device]).line)
+                == #"{"devices":[{"id":"device-a","name":"Synthetic iPad","product_type":"iPad0,0","reachable":false}],"ok":true}"#
+                + "\n"
+        )
+    }
+
+    @Test
     func pairingStepsAreEventLinesAndThePairedDeviceIsTheResult() throws {
         let code = try #require(PairingCode("654321"))
 
