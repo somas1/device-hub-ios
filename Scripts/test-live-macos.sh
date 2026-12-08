@@ -86,7 +86,8 @@ export DH_AGENT_SOCKET_DIRECTORY="$SOCKET_DIRECTORY"
 SERVE_PID=$!
 SERVE_READY=0
 for _ in $(seq 1 100); do
-  if "$TOOL" status --device synthetic >/dev/null 2>&1; then
+  SERVE_PROBE="$("$TOOL" status --device synthetic 2>/dev/null)" || true
+  if [[ "$SERVE_PROBE" == *'"not_allowed"'* ]]; then
     SERVE_READY=1
     break
   fi

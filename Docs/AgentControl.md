@@ -1,7 +1,7 @@
 # Agent control
 
-**In progress.** The tree includes `dh-agent pair`, `dh-agent serve`, and
-`dh-agent mcp`.
+**In progress.** The Mac controller includes explicit pairing, a daemon,
+an MCP adapter, and a device allowlist.
 The `devices`, `connect`, `disconnect`, `status`, `release`, `screenshot`,
 `tap`, `swipe`, `drag`, `type`, `key`, and `button` commands reach the daemon
 over its socket. A tap, a swipe, `type`, and `key` have each been run once on
@@ -139,8 +139,10 @@ The `mcp` command streams [MCP replies](#mcp-tools) until stdin closes.
 | `dh-agent serve [--idle-seconds N]` | Run the daemon in the foreground until signalled or idle. The default idle timeout is 900 seconds. |
 | `dh-agent connect --device ID` | Open the session for one paired device. Waits up to 10 seconds for the network to show the device, then until the session is open or has failed. |
 | `dh-agent disconnect [--device ID]` | Release input, then close the device's session. |
-| `dh-agent devices` | List paired devices and whether the network shows each one now. Whether a device is allowed comes with the allowlist. |
+| `dh-agent devices` | List paired devices and whether the network shows each one now. Each entry also reports whether the device is allowed. |
 | `dh-agent pair` | Run one explicit pairing attempt and print the code to enter on the target. See [Pairing and identity](#pairing-and-identity). |
+| `dh-agent allow DEVICE` | Add the device ID to the local allowlist. |
+| `dh-agent deny DEVICE` | Remove the device ID from the local allowlist. |
 | `dh-agent mcp` | Serve MCP over standard input and output. |
 | `dh-agent status [--device ID]` | Report session phase and whether input is enabled. |
 | `dh-agent screenshot [--device ID] [--max-width N]` | Write the current upright image as a PNG and report its path, width, height, orientation, and the frame's age. |
@@ -152,7 +154,7 @@ The `mcp` command streams [MCP replies](#mcp-tools) until stdin closes.
 | `dh-agent button NAME [--device ID]` | Tap `home`, `lock`, `siri`, `volume-up`, `volume-down`, or `mute`. Requires input readiness and can run before taking a screenshot. |
 | `dh-agent release [--device ID]` | Release every key, touch, and button this controller may be holding. |
 
-`--device ID` selects a target on every verb. It may be omitted when exactly
+`--device ID` selects a target on session verbs. It may be omitted when exactly
 one device has an open session; `connect` always needs it.
 
 A session is opened only by an explicit `connect`. The daemon never opens
@@ -170,13 +172,13 @@ browse then runs until the daemon stops. If the transport ends it, the next
 `devices` answers at once with what is known:
 
 ```json
-{"devices": [{"id": "…", "name": "…", "product_type": "…", "reachable": true}], "ok": true}
+{"devices": [{"id": "…", "name": "…", "product_type": "…", "reachable": true, "allowed": true}], "ok": true}
 ```
 
 Right after the browse starts, a device that is present may still be listed
 with `"reachable": false`. `connect` therefore waits for the device itself:
-a device that is not paired fails at once with reason `needs_pairing`, and
-a paired device that the network does not show within 10 seconds fails with
+an allowed device without a pairing fails at once with reason `needs_pairing`, and
+an allowed, paired device that the network does not show within 10 seconds fails with
 reason `device_offline`. Requests run one after another, so other requests
 wait during that time. Shutdown does not wait: a `connect` that is still
 looking for its device is refused as soon as the daemon is told to stop.
@@ -190,7 +192,7 @@ The daemon also checks that the connecting process has the same user ID.
 There is no TCP listener. The daemon refuses to start if the directory
 belongs to someone else or lets anyone else in. Setting
 `DH_AGENT_SOCKET_DIRECTORY` moves the directory, for the daemon and for the
-commands that talk to it; the same checks apply there.
+commands that use it, including `allow` and `deny`. The same checks apply there.
 
 A lock file beside the socket is held for the daemon's lifetime. A second
 daemon cannot take it and refuses to start. The system frees the lock when
@@ -217,9 +219,10 @@ A failure reply names one code from a fixed list. The codes so far:
 
 | Code | Meaning |
 | --- | --- |
-| `bad_request` | A malformed request, an unexpected field, an unknown button name, key name, or modifier, or text outside the allowed length. |
+| `bad_request` | A malformed request, an unexpected field, an unknown button name, key name, or modifier, text outside the allowed length, or an empty or multiline ID in an allowlist edit. |
 | `unsupported_version` | `v` is not `1`. |
 | `unknown_verb` | The verb is not one the controller has. |
+| `not_allowed` | The device is outside the allowlist. |
 | `not_connected` | No session is open for the device. |
 | `not_ready` | A session is open, but input is not enabled yet. Nothing is queued. |
 | `already_connected` | A session for the device is already open or opening. |
@@ -232,7 +235,7 @@ A failure reply names one code from a fixed list. The codes so far:
 | `socket_unavailable` | The socket directory is unsafe, or its path is too long. |
 | `pairing_failed` | The pairing attempt ended without a paired device, or was stopped. |
 | `transport_unavailable` | `serve` or `pair` could not build the transport, so it did not start. |
-| `store_unavailable` | The stored pairings could not be read. |
+| `store_unavailable` | The stored pairings or local allowlist could not be accessed. |
 | `no_frame` | A session is open, but no picture of the screen has arrived on this connection yet. |
 | `screenshot_failed` | The image could not be encoded or written. |
 | `no_screenshot` | The daemon has yet to return a screenshot for the device. |
@@ -279,7 +282,8 @@ orientation, and frame age. The server defaults `max_width` to `1024`
 pixels to limit the image sent to the model. Touch coordinates use pixels
 of that returned image. Take a new screenshot after `stale_screenshot`.
 The PNG path stays local to the controller. `devices` and `status` return
-the daemon reply as compact JSON in one text item. Other successful tools
+the daemon reply as compact JSON in one text item. Each `devices` entry includes `allowed`.
+Other successful tools
 return one text item with `ok`.
 
 An unknown tool, a missing required field, or an undeclared argument returns
@@ -287,7 +291,8 @@ JSON-RPC error `-32602`. The daemon validates argument values. A daemon
 error or a failure to reach it returns a tool result with `isError: true`
 and one text item with the fixed controller error code and message.
 
-Pair devices with the CLI command `pair`, then start the daemon with `serve`.
+Use the CLI to `pair` a device and `allow` its ID, then start the daemon
+with `serve`. Allowlist edits are local CLI commands outside the MCP tool set.
 For client configuration, see [Use the Mac controller from an AI coding agent](../README.md#use-the-mac-controller-from-an-ai-coding-agent).
 
 [mcp-stdio]: https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#stdio
@@ -414,8 +419,9 @@ and prints one line per step before its result:
 
 The person chooses the controller on the target and types the code there.
 The code is printed on standard output and nowhere else. `device` in the
-result is the ID to pass to `--device`. Ctrl-C stops the attempt and the
-advertisement.
+result is the ID to pass to `dh-agent allow DEVICE` next. Pairing establishes
+the target’s trust in the controller. Allowing the device gives the controller
+permission to act on it. Ctrl-C stops the attempt and the advertisement.
 
 Pairing and the daemon both write the pairing store, so they never run
 together: `pair` takes the daemon's lock, and answers `daemon_running` while
@@ -446,8 +452,18 @@ The controller sends real input to a real device. It fails closed.
   most one session per device. A second daemon refuses to start. If another
   host already owns the target's media session, the controller reports the
   device as busy and does not stop that session.
-- **Allowlist.** The daemon acts only on devices named in an owner-only
-  allowlist file. An empty or missing allowlist allows nothing.
+- **Allowlist.** The daemon reads `allowlist` in its socket directory for
+  each request that names or resolves to a device. A regular file owned by
+  the current user with no group or other permission bits is trusted.
+  An empty, missing, or unsafe file allows nothing. The file contains one
+  device ID per line and ignores empty lines. If a request finds an open
+  session for a removed device, the daemon attempts release and then
+  disconnects it. A `release` or `disconnect` request for that session
+  completes through this cleanup. Other requests for the device return
+  `not_allowed` before discovery or input. Only the local CLI commands
+  `allow` and `deny` edit the file, so socket and MCP clients cannot grant
+  permission through the daemon. The commands work while the daemon runs
+  and while it is stopped.
 - **Rate limit.** Actions per device are limited per second.
 - **Action log.** The log records the time, the verb, and coordinates. It
   never records typed text, key names, screenshots, or screen contents.
@@ -488,7 +504,8 @@ explicit approval each time.
 4. `dh-agent pair` and `dh-agent serve`.
 5. The verbs: `screenshot`, then touch, keyboard, and button with `release`.
 6. `dh-agent mcp`, with setup instructions for Claude Code and Codex.
-7. The allowlist, action log, and rate limit.
+7. The device allowlist.
+8. The input rate limit and action log.
 
 Each step is one reviewable pull request with its tests and documentation.
 

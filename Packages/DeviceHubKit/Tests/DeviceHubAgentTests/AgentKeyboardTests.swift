@@ -68,7 +68,7 @@ struct AgentKeyboardTests {
 
     @Test
     func keyboardInputFailsClosedWithoutAnAdapter() async throws {
-        let daemon = AgentDaemon(client: harness.makeClient())
+        let daemon = AgentDaemon(client: harness.makeClient(), allowsDevice: { _ in true })
         try await makeReady(daemon)
 
         #expect(await harness.ask(daemon, #"{"v":1,"verb":"type","text":"7a"}"#) == untypable)

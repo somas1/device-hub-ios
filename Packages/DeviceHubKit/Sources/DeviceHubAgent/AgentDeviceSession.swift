@@ -95,6 +95,10 @@ public actor AgentDeviceSession {
         basisIsStale = basis != nil
     }
 
+    var isOpen: Bool {
+        open != nil
+    }
+
     public func status() -> AgentDeviceStatus {
         guard let state = open?.state else {
             return AgentDeviceStatus(

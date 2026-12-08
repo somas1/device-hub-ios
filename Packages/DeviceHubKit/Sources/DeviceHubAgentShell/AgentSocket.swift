@@ -26,12 +26,8 @@ public struct AgentSocketLocation: Sendable {
         self.directory = directory
     }
 
-    /// Creates the owner-only directory if needed and takes its lock.
-    ///
-    /// The lock is held until the returned descriptor is closed, and the
-    /// system frees it if the process dies. The daemon and a pairing attempt
-    /// both take it, so the two never run together.
-    func takeLock() throws -> Int32 {
+    /// Creates and verifies the daemon’s owner-only directory.
+    func prepareDirectory() throws {
         let path = directory.path(percentEncoded: false)
         mkdir(path, 0o700)
         var info = stat()
@@ -43,7 +39,15 @@ public struct AgentSocketLocation: Sendable {
         else {
             throw AgentError(.socketUnavailable)
         }
+    }
 
+    /// Creates the owner-only directory if needed and takes its lock.
+    ///
+    /// The lock is held until the returned descriptor is closed, and the
+    /// system frees it if the process dies. The daemon and a pairing attempt
+    /// both take it, so the two never run together.
+    func takeLock() throws -> Int32 {
+        try prepareDirectory()
         let lock = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard lock >= 0 else {
             throw AgentError(.socketUnavailable)

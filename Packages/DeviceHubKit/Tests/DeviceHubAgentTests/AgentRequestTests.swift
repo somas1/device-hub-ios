@@ -136,10 +136,10 @@ struct AgentRequestTests {
             reachability: .unavailable
         )
 
-        #expect(text(AgentReply.devices([]).line) == "{\"devices\":[],\"ok\":true}\n")
+        #expect(text(AgentReply.devices([], allowed: []).line) == "{\"devices\":[],\"ok\":true}\n")
         #expect(
-            text(AgentReply.devices([device]).line)
-                == #"{"devices":[{"id":"device-a","name":"Synthetic iPad","product_type":"iPad0,0","reachable":false}],"ok":true}"#
+            text(AgentReply.devices([device], allowed: [device.id]).line)
+                == #"{"devices":[{"allowed":true,"id":"device-a","name":"Synthetic iPad","product_type":"iPad0,0","reachable":false}],"ok":true}"#
                 + "\n"
         )
     }

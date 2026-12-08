@@ -7,6 +7,7 @@ import Foundation
 private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, CustomStringConvertible {
     case serve(idleSeconds: Int)
     case pair
+    case editAllowlist(String, allow: Bool)
     case mcp
     /// One request line for the daemon.
     case request(Data)
@@ -15,6 +16,16 @@ private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, Cust
         var rest = arguments[...]
         guard let name = rest.popFirst() else {
             throw AgentError(.badRequest)
+        }
+        if name == "allow" || name == "deny" {
+            guard
+                let device = rest.first, rest.count == 1,
+                !device.isEmpty, !device.contains(where: \.isNewline)
+            else {
+                throw AgentError(.badRequest)
+            }
+            self = .editAllowlist(device, allow: name == "allow")
+            return
         }
         let positional = rest.prefix { !$0.hasPrefix("--") }
         rest = rest.dropFirst(positional.count)
@@ -137,7 +148,7 @@ public enum AgentTool {
     /// a device is paired, the attempt fails, or `stop` yields.
     ///
     /// `client` builds the transport. Only `serve` and `pair` call it; the
-    /// other commands talk to the daemon. `progress` receives the lines a
+    /// allowlist commands edit a local file and the request commands use the socket. `progress` receives the lines a
     /// command prints before its result. MCP reads with `readInput` until
     /// it returns nil and sends each reply through `progress`.
     public static func run(
@@ -157,6 +168,9 @@ public enum AgentTool {
                     client: client,
                     stop: stop
                 )
+                return Result(output: AgentReply.done.line, exitCode: 0)
+            case let .editAllowlist(device, allow):
+                try AgentAllowlist(location: location).edit(device, allow: allow)
                 return Result(output: AgentReply.done.line, exitCode: 0)
             case .pair:
                 // Pairing and the daemon write the same pairing store.
@@ -254,7 +268,8 @@ public enum AgentTool {
         let daemon = AgentDaemon(
             client: deviceHub,
             saveImage: images.save,
-            canSend: AgentKeyboardAdapter.canSend
+            canSend: AgentKeyboardAdapter.canSend,
+            allowsDevice: AgentAllowlist(location: location).allows
         )
         let server = try AgentSocketServer(location: location) {
             await daemon.reply(to: $0).line

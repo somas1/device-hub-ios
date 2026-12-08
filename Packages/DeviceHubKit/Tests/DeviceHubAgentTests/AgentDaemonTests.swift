@@ -188,6 +188,7 @@ struct AgentDaemonTests {
             discoveryWait: discoveryWait,
             saveImage: { [saved] in try saved.save($0, $1) },
             canSend: canSend,
+            allowsDevice: { _ in true },
             now: now
         )
     }
@@ -400,8 +401,8 @@ struct AgentDaemonTests {
         await devices.show(["b"])
         let request = #"{"v":1,"verb":"devices"}"#
         let listed =
-            #"{"devices":[{"id":"a","name":"Synthetic iPad a","product_type":"iPad0,0","reachable":false},"#
-                + #"{"id":"b","name":"Synthetic iPad b","product_type":"iPad0,0","reachable":true}],"ok":true}"#
+            #"{"devices":[{"allowed":true,"id":"a","name":"Synthetic iPad a","product_type":"iPad0,0","reachable":false},"#
+                + #"{"allowed":true,"id":"b","name":"Synthetic iPad b","product_type":"iPad0,0","reachable":true}],"ok":true}"#
 
         // The first answer may come from the store, before the browse has
         // reported; the browse then fills in what the network shows.
@@ -429,8 +430,8 @@ struct AgentDaemonTests {
 
         #expect(
             await ask(daemon, #"{"v":1,"verb":"devices"}"#)
-                == #"{"devices":[{"id":"a","name":"Synthetic iPad a","product_type":"iPad0,0","reachable":false},"#
-                + #"{"id":"b","name":"Synthetic iPad b","product_type":"iPad0,0","reachable":false}],"ok":true}"#
+                == #"{"devices":[{"allowed":true,"id":"a","name":"Synthetic iPad a","product_type":"iPad0,0","reachable":false},"#
+                + #"{"allowed":true,"id":"b","name":"Synthetic iPad b","product_type":"iPad0,0","reachable":false}],"ok":true}"#
         )
     }
 

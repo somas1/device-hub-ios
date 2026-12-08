@@ -119,12 +119,13 @@ command = "/path/to/dh-agent"
 args = ["mcp"]
 ```
 
-Run `dh-agent pair` once for the device and leave `dh-agent serve` running
-on the Mac. In the client, use `devices` to find the paired device,
-`connect` with its ID, then `screenshot` and the input tools.
+Run `dh-agent pair` once for the device, then run `dh-agent allow DEVICE`
+with the ID returned by pairing. The allowlist controls which paired
+devices agents can view and operate. Leave `dh-agent serve` running on the
+Mac. In the client, use `devices` to find the allowed device, `connect`
+with its ID, then `screenshot` and the input tools.
 
-An agent connected this way can see the screen and send input to the paired
-device. See the [controller safety model](Docs/AgentControl.md#safety-model).
+See the [controller safety model](Docs/AgentControl.md#safety-model).
 
 ## Private builds.lan releases
 

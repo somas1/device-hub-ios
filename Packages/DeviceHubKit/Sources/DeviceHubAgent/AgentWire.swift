@@ -9,6 +9,7 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
     case badRequest = "bad_request"
     case unsupportedVersion = "unsupported_version"
     case unknownVerb = "unknown_verb"
+    case notAllowed = "not_allowed"
     case notConnected = "not_connected"
     case notReady = "not_ready"
     case alreadyConnected = "already_connected"
@@ -37,6 +38,8 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
             "The request uses a protocol version this controller does not support."
         case .unknownVerb:
             "The request names a verb this controller does not have."
+        case .notAllowed:
+            "The device is outside the controller's allowlist."
         case .notConnected:
             "No session is open for the device."
         case .notReady:
@@ -62,7 +65,7 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
         case .transportUnavailable:
             "The controller's transport could not be built."
         case .storeUnavailable:
-            "The stored pairings could not be read."
+            "The controller's local store could not be accessed."
         case .noFrame:
             "No picture of the device's screen has arrived yet."
         case .screenshotFailed:
@@ -341,8 +344,8 @@ public struct AgentDeviceStatus: Equatable, Sendable {
 public enum AgentReply: Equatable, Sendable {
     case done
     case status(AgentDeviceStatus)
-    /// Every paired device, and whether the network shows it now.
-    case devices([DeviceSummary])
+    /// Every paired device, with its reachability and allowlist membership.
+    case devices([DeviceSummary], allowed: Set<DeviceID>)
     /// One step of a pairing attempt. Every step but the last is an event
     /// line; `paired` is the command's result.
     case pairing(PairingEvent)
@@ -364,13 +367,14 @@ public enum AgentReply: Equatable, Sendable {
             object["phase"] = status.phase.rawValue
             object["input_enabled"] = status.inputEnabled
             object["frame_age_ms"] = status.frameAgeMilliseconds
-        case let .devices(devices):
+        case let .devices(devices, allowed):
             object["devices"] = devices.map {
                 [
                     "id": $0.id.rawValue,
                     "name": $0.name,
                     "product_type": $0.productType,
-                    "reachable": $0.reachability == .reachable
+                    "reachable": $0.reachability == .reachable,
+                    "allowed": allowed.contains($0.id)
                 ] as [String: Any]
             }
         case .pairing(.advertising):

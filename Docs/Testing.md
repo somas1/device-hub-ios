@@ -47,8 +47,9 @@ The same run builds the `dh-agent` tool and checks the real process:
 - once as a daemon in a private temporary directory, which the script stops
   with `SIGTERM`. The daemon must exit with status `0`, print one success
   line, and remove its socket. Only a real process can show that the
-  signal path works. The script sends it only `status`, so it reads no
-  stored pairing, starts no network browse, and reaches no device;
+  signal path works. The script expects `not_allowed` from `status` with
+  no allowlist, so it reads no stored pairing, starts no network browse,
+  and reaches no device;
 - once as an MCP server with no daemon running. The script sends
   `initialize` and `tools/list`, closes stdin, and checks two reply lines,
   all 12 tools, exit status `0`, and empty stderr.
@@ -79,6 +80,12 @@ exercise the adapter against the same US-layout map the native encoder uses.
 Button tests check all six tap mappings in fake sessions, strict request
 fields, and refusal without replay when input is unavailable. CLI tests use
 a local socket to check that invalid arguments return usage before sending.
+
+Allowlist tests check default denial, rejection before transport work,
+and release followed by disconnect after revocation. Shell tests exercise
+local edits, malformed IDs and files, file permissions, and daemon reads
+in temporary directories. Pairing tests check that pairing leaves the
+allowlist untouched.
 
 `AgentMCPServerTests` feed JSON lines directly into the MCP translator
 with injected daemon and file operations. They cover version negotiation,
