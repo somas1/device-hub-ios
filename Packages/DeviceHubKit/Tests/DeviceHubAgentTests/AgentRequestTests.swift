@@ -268,6 +268,34 @@ struct AgentRequestTests {
         }
     }
 
+    @Test(arguments: [
+        #"{"v":1,"verb":"button"}"#,
+        #"{"v":1,"verb":"button","name":"synthetic_unknown_button"}"#,
+        #"{"v":1,"verb":"button","name":""}"#,
+        #"{"v":1,"verb":"button","name":null}"#,
+        #"{"v":1,"verb":"button","name":1}"#,
+        #"{"v":1,"verb":"button","name":"home","key":"tab"}"#,
+        #"{"v":1,"verb":"button","name":"home","text":"7"}"#,
+        #"{"v":1,"verb":"button","name":"home","mods":[]}"#
+    ])
+    func buttonRequestsRejectMalformedOrUnexpectedFields(line: String) {
+        #expect(throws: AgentError(.badRequest)) {
+            try AgentRequest(line: Data(line.utf8))
+        }
+    }
+
+    @Test
+    func onlyButtonAcceptsANameField() throws {
+        let button = #"{"v":1,"verb":"button","name":"home"}"#
+        #expect(throws: AgentError(.badRequest)) {
+            try AgentRequest(line: Data(#"{"v":1,"verb":"status","name":"home"}"#.utf8))
+        }
+        #expect(throws: AgentError(.badRequest)) {
+            try AgentRequest(line: Data(#"{"v":1,"verb":"key","key":"tab","name":null}"#.utf8))
+        }
+        #expect(try AgentRequest(line: Data(button.utf8)).verb.rawValue == "button")
+    }
+
     @Test
     func typingIsLimitedToTwoThousandCharacters() throws {
         func request(_ count: Int) throws -> AgentRequest {

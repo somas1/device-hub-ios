@@ -226,6 +226,12 @@ public actor AgentDaemon {
             }
             try await sendKeyboard(keyboard, to: openSession(request.device).1)
             return .done
+        case .button:
+            guard let button = request.button else {
+                throw AgentError(.badRequest)
+            }
+            try await openSession(request.device).1.send(.buttonTap(button))
+            return .done
         case .screenshot:
             let (device, session) = try await openSession(request.device)
             return try await session.screenshot(maxWidth: request.maxWidth) { [saveImage] screenshot in

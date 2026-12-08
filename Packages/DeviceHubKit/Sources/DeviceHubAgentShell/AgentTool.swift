@@ -50,6 +50,9 @@ private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, Cust
         request["v"] = AgentRequest.version
         request["verb"] = name
         request["device"] = options.removeValue(forKey: "device")
+        guard name != "button" || options.isEmpty else {
+            throw AgentError(.badRequest)
+        }
         if name == "key", let modifiers = options.removeValue(forKey: "mods") {
             request["mods"] = modifiers.components(separatedBy: ",")
         }
@@ -74,6 +77,12 @@ private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, Cust
         _ values: ArraySlice<String>,
         for name: String
     ) throws -> [String: Any] {
+        if name == "button" {
+            guard let value = values.first, values.count == 1, AgentButtonName(rawValue: value) != nil else {
+                throw AgentError(.badRequest)
+            }
+            return ["name": value]
+        }
         if name == "type" || name == "key" {
             guard let value = values.first, values.count == 1 else {
                 throw AgentError(.badRequest)
@@ -170,7 +179,8 @@ public enum AgentTool {
             }
         } catch {
             let failure = error as? AgentError ?? AgentError(.badRequest)
-            return Result(output: AgentReply.failure(failure).line, exitCode: 1)
+            let reported = arguments.first == "button" && failure.code == .badRequest ? .buttonUsage : failure
+            return Result(output: AgentReply.failure(reported).line, exitCode: 1)
         }
     }
 
