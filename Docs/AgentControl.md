@@ -3,9 +3,9 @@
 Status: **in progress**. Steps 1 to 3 of [Order of work](#order-of-work) are
 in the tree, and so is step 4: `dh-agent pair` runs a pairing attempt,
 `dh-agent serve` runs the daemon, and `devices`, `connect`, `disconnect`,
-`status`, and `release` reach it over its socket. Pairing, discovery, and
-opening a session have each been run once against one iPad; nothing else
-has been tried on a device.
+`status`, `release`, and `screenshot` reach it over its socket. Pairing,
+discovery, and opening a session have each been run once against one iPad;
+nothing else, including `screenshot`, has been tried on a device.
 This document records the design that the remaining pull requests build,
 one topic at a time.
 
@@ -140,7 +140,7 @@ contents, or addresses. Only `pair` prints anything before its result.
 | `dh-agent devices` | List paired devices and whether the network shows each one now. Whether a device is allowed comes with the allowlist. |
 | `dh-agent pair` | Run one explicit pairing attempt and print the code to enter on the target. See [Pairing and identity](#pairing-and-identity). |
 | `dh-agent status [--device ID]` | Report session phase and whether input is enabled. |
-| `dh-agent screenshot [--max-width N]` | Write the current upright image as a PNG and report its path, width, height, and orientation. |
+| `dh-agent screenshot [--device ID] [--max-width N]` | Write the current upright image as a PNG and report its path, width, height, orientation, and the frame's age. |
 | `dh-agent tap X Y` | Touch down, then up, at one point. |
 | `dh-agent swipe X1 Y1 X2 Y2 [--ms N]` | Touch down, move along a line, then up. |
 | `dh-agent drag X1 Y1 X2 Y2 [--ms N] [--hold-ms N]` | As `swipe`, with a hold before moving. |
@@ -225,6 +225,8 @@ A failure reply names one code from a fixed list. The codes so far:
 | `pairing_failed` | The pairing attempt ended without a paired device, or was stopped. |
 | `transport_unavailable` | `serve` or `pair` could not build the transport, so it did not start. |
 | `store_unavailable` | The stored pairings could not be read. |
+| `no_frame` | A session is open, but no picture of the screen has arrived on this connection yet. |
+| `screenshot_failed` | The image could not be encoded or written. |
 
 A failure that came from the transport also carries `"reason"`, one name
 from the transport's own fixed list of errors, for example
@@ -266,12 +268,27 @@ screen does not change; the result includes the frame's age.
 The standalone screenshot operation in the Rust library opens its own
 session, so it is not used while a control session is open.
 
-`--max-width` scales the image down for models with a size limit. The result
-reports the size of the image actually written.
+The first picture of a session is a still image the target sends before
+live video starts; a screenshot taken then returns that still. After a
+reconnect, `screenshot` answers `no_frame` until the new connection has
+delivered a picture, so an image from the old connection is never returned.
 
-Images are written to an owner-only directory, replaced by the next
-screenshot of the same device, and deleted when the daemon exits. They are
-never logged.
+`--max-width` scales the image down for models with a size limit, keeping
+its shape. An image already narrower is left alone. The result reports the
+size of the image actually written:
+
+```json
+{"frame_age_ms": 40, "height": 2064, "ok": true, "orientation": "portrait", "path": "…/screenshots/….png", "width": 1548}
+```
+
+`orientation` is `portrait`, `portrait_upside_down`, `landscape_left`, or
+`landscape_right`.
+
+Images are written to `screenshots` inside the daemon's owner-only
+directory, one owner-only file per device. Each is replaced by the next
+screenshot of the same device. The directory is removed when the daemon
+starts and when it stops, so nothing is left by a daemon that was killed.
+Images are never logged, and a reply carries the path, never the pixels.
 
 ## Coordinates
 

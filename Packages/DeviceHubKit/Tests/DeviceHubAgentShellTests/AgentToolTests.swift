@@ -1,3 +1,4 @@
+import CoreGraphics
 import DeviceHubAgent
 import DeviceHubAgentShell
 import DeviceHubClient
@@ -39,6 +40,28 @@ private func syntheticDevice(_ id: DeviceID) -> DeviceSummary {
     )
 }
 
+/// A blank 4 by 2 frame for one connection.
+private func syntheticFrame(generation: UUID) -> RemoteDisplayFrame {
+    let context = CGContext(
+        data: nil, width: 4, height: 2, bitsPerComponent: 8, bytesPerRow: 16,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )
+    // A bitmap context of this fixed shape always makes an image.
+    // swiftlint:disable:next force_unwrapping
+    let image = context!.makeImage()!
+    return RemoteDisplayFrame(
+        // The first still image, so `status` reports no live frame age.
+        metadata: .screenshot(ScreenshotMetadata(
+            generation: SessionGeneration(rawValue: generation),
+            receivedAt: Date(),
+            pixelSize: PixelSize(width: 4, height: 2), orientation: .landscapeLeft
+        )),
+        image: image,
+        displayTurn: .upright
+    )
+}
+
 private struct ClientUnavailable: Error {}
 
 struct AgentToolTests {
@@ -54,11 +77,12 @@ struct AgentToolTests {
         var client = DeviceHubClient()
         client.connect = { [log] deviceID in
             await log.record("connect")
+            let id = UUID()
             return DeviceSession(
-                id: DeviceSessionID(rawValue: UUID()),
+                id: DeviceSessionID(rawValue: id),
                 device: syntheticDevice(deviceID),
                 events: AsyncThrowingStream { _ in },
-                frames: AsyncStream { $0.finish() },
+                frames: AsyncStream { $0.yield(syntheticFrame(generation: id)) },
                 command: { _ in await log.record("release") },
                 disconnect: { await log.record("disconnect") }
             )
@@ -150,6 +174,7 @@ struct AgentToolTests {
         (["status", "--device"], .badRequest),
         (["status", "device", "a"], .badRequest),
         (["status", "--colour", "red"], .badRequest),
+        (["screenshot", "--max-width", "wide"], .badRequest),
         (["status", "--device", "a", "--device", "b"], .badRequest),
         (["serve", "--idle-seconds", "soon"], .badRequest),
         (["serve", "--idle-seconds", "0"], .badRequest),
@@ -331,5 +356,32 @@ struct AgentToolTests {
 
         other.continuation.yield()
         _ = await pairingRun.value
+    }
+
+    @Test
+    func screenshotWritesAnOwnerOnlyFileThatIsGoneWhenTheDaemonStops() async throws {
+        let serving = try await startServing("--idle-seconds", "600")
+        _ = await run("connect", "--device", "a")
+
+        var reply: [String: Any] = [:]
+        for _ in 0 ..< 2000 where reply["path"] == nil {
+            let output = await run("screenshot", "--max-width", "2").0
+            reply = try #require(
+                JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
+            )
+            try await Task.sleep(for: .milliseconds(1))
+        }
+
+        let path = try #require(reply["path"] as? String)
+        #expect(reply["width"] as? Int == 2)
+        #expect(reply["height"] as? Int == 1)
+        #expect(reply["orientation"] as? String == "landscape_left")
+        #expect(path.hasPrefix(location.directory.path(percentEncoded: false)))
+        let attributes = try FileManager.default.attributesOfItem(atPath: path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+
+        stop.continuation.yield()
+        _ = await serving.value
+        #expect(!FileManager.default.fileExists(atPath: path))
     }
 }
