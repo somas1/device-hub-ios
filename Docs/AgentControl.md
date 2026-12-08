@@ -1,13 +1,14 @@
 # Agent control
 
 **In progress.** The Mac controller includes explicit pairing, a daemon,
-an MCP adapter, a device allowlist, and a per-device input rate limit.
+an MCP adapter, a device allowlist, a per-device input rate limit, and a
+local action log.
 The `devices`, `connect`, `disconnect`, `status`, `release`, `screenshot`,
 `tap`, `swipe`, `drag`, `type`, `key`, and `button` commands reach the daemon
 over its socket. A tap, a swipe, `type`, and `key` have each been run once on
 one iPad. `drag` and `button` have not been tried on a device.
 `mcp` has not been tried with a device.
-See [Order of work](#order-of-work) for the remaining steps.
+See [Order of work](#order-of-work) for the implementation sequence.
 
 ## Goal
 
@@ -225,6 +226,7 @@ A failure reply names one code from a fixed list. The codes so far:
 | `not_allowed` | The device is outside the allowlist. |
 | `not_connected` | No session is open for the device. |
 | `rate_limited` | The device has reached its input rate limit. The request is refused immediately. |
+| `log_failed` | The daemon could not write the action log. No input was sent. |
 | `not_ready` | A session is open, but input is not enabled yet. Nothing is queued. |
 | `already_connected` | A session for the device is already open or opening. |
 | `connection_failed` | The session could not be opened. |
@@ -469,12 +471,22 @@ The controller sends real input to a real device. It fails closed.
   rolling one-second window by default. `--max-actions-per-second` sets a
   limit of 1 to 100. The daemon checks the limit for `tap`, `swipe`,
   `drag`, `type`, `key`, and `button` after validation and readiness,
-  just before the first send. A request refused before sending uses no
-  budget. The send attempt still counts if the transport reports a failure. Session
-  management, `devices`, `status`, `screenshot`, and `release` are outside
-  the limit.
-- **Action log.** The log records the time, the verb, and coordinates. It
-  never records typed text, key names, screenshots, or screen contents.
+  just before the log write and the first send. A request refused before
+  sending uses no budget. The send attempt still counts if the transport
+  reports a failure. Session management, `devices`, `status`, `screenshot`,
+  and `release` are outside the limit.
+- **Action log.** Before sending an input action, the daemon writes one
+  JSON line to `actions.jsonl` in its socket directory. Each line contains
+  only the UTC time in ISO 8601 format and the input verb. The
+  protocol-security rules exclude touch coordinates from anything kept.
+  Durations, button names, typed text and its length, key names, modifiers,
+  device identifiers and names, paths, and screen contents are also
+  excluded. The log is an owner-only regular file (mode `0600`). Before
+  a new line would bring it over 1 MiB, the daemon moves the current file
+  to `actions.jsonl.1`, replacing the previous copy, and creates a new
+  owner-only log. A write or rotation failure returns `log_failed` and
+  sends no input. The log stays local to the daemon directory, outside
+  the socket protocol and MCP.
 - **Local trust boundary.** Any process running as the same user can use the
   socket. The controller does not defend against other software in the same
   account; it does keep other users and the network out.
@@ -542,6 +554,8 @@ Each step is one reviewable pull request with its tests and documentation.
   daemon has nobody to answer that prompt.
 - Can the controller tell that the target is locked, so input can be refused
   then unless explicitly allowed?
+- Should the local action log record touch coordinates? That would require
+  an explicit exception in the protocol-security rules.
 - How fast and how reliable is typing long text, and how do other keyboard
   layouts behave?
 - Is an element tree reachable over the developer tunnel without an app on

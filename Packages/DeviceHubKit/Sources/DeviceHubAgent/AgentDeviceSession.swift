@@ -126,22 +126,22 @@ public actor AgentDeviceSession {
 
     /// Sends one input command, or refuses it. Never waits for readiness.
     public func send(_ command: DeviceCommand) async throws {
-        try await send(command, rateLimit: nil)
+        try await send(command, admission: nil)
     }
 
-    func send(_ command: DeviceCommand, rateLimit: Int?) async throws {
+    func send(_ command: DeviceCommand, admission: AgentInputAdmission?) async throws {
         let session = try inputSession(for: command)
-        try admitInput(rateLimit: rateLimit)
+        try admitInput(admission)
         try await Self.send(command, to: session)
     }
 
     /// Sends prevalidated keys on the current connection. A tap may have
     /// reached the target even if its send failed.
-    func type(_ keys: [DeviceKey], rateLimit: Int?) async throws {
+    func type(_ keys: [DeviceKey], admission: AgentInputAdmission?) async throws {
         guard let first = keys.first else { throw AgentError(.badRequest) }
         let command = DeviceCommand.keyTap(first, modifiers: [])
         let session = try inputSession(for: command)
-        try admitInput(rateLimit: rateLimit)
+        try admitInput(admission)
         do {
             try await Self.send(command, to: session)
             for key in keys.dropFirst() {
@@ -156,14 +156,19 @@ public actor AgentDeviceSession {
         }
     }
 
-    /// The daemon calls this once per request, after all checks and before
-    /// the first send. The session's lower-level commands have no request budget.
-    private func admitInput(rateLimit: Int?) throws {
-        guard let rateLimit else { return }
+    /// Checks the rate, writes the log, then charges the request immediately
+    /// before its first send. Lower-level session commands use no request budget.
+    private func admitInput(_ admission: AgentInputAdmission?) throws {
+        guard let admission else { return }
         let time = now()
         acceptedActions.removeAll { time.timeIntervalSince($0) >= 1 }
-        guard AgentDaemon.actionRateRange.contains(rateLimit), acceptedActions.count < rateLimit else {
+        guard AgentDaemon.actionRateRange.contains(admission.rateLimit), acceptedActions.count < admission.rateLimit else {
             throw AgentError(.rateLimited)
+        }
+        do {
+            try admission.record(AgentAction(time: time, verb: admission.verb))
+        } catch {
+            throw AgentError(.logFailed)
         }
         acceptedActions.append(time)
     }
@@ -230,11 +235,11 @@ public actor AgentDeviceSession {
 
     /// Touches down and up at one pixel of the last screenshot.
     public func tap(_ pixel: AgentPixel) async throws {
-        try await sendTap(pixel, rateLimit: nil)
+        try await tap(pixel, admission: nil)
     }
 
-    func sendTap(_ pixel: AgentPixel, rateLimit: Int?) async throws {
-        try await send(.tap(currentBasis().target(pixel)), rateLimit: rateLimit)
+    func tap(_ pixel: AgentPixel, admission: AgentInputAdmission?) async throws {
+        try await send(.tap(currentBasis().target(pixel)), admission: admission)
     }
 
     /// Touches down at `start`, waits for `hold`, moves along a straight
@@ -249,7 +254,7 @@ public actor AgentDeviceSession {
         duration: Duration,
         hold: Duration
     ) async throws {
-        try await drag(from: start, to: end, duration: duration, hold: hold, rateLimit: nil)
+        try await drag(from: start, to: end, duration: duration, hold: hold, admission: nil)
     }
 
     func drag(
@@ -257,7 +262,7 @@ public actor AgentDeviceSession {
         to end: AgentPixel,
         duration: Duration,
         hold: Duration,
-        rateLimit: Int?
+        admission: AgentInputAdmission?
     ) async throws {
         let basis = try currentBasis()
         let first = try basis.target(start)
@@ -267,7 +272,7 @@ public actor AgentDeviceSession {
         let began = DeviceCommand.touch(TouchCommand(contactID: 0, point: first, phase: .began))
         try Task.checkCancellation()
         let session = try inputSession(for: began)
-        try admitInput(rateLimit: rateLimit)
+        try admitInput(admission)
 
         do {
             try await Self.send(began, to: session)

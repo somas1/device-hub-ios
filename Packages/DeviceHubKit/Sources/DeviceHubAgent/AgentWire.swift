@@ -9,6 +9,7 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
     case badRequest = "bad_request"
     case unsupportedVersion = "unsupported_version"
     case unknownVerb = "unknown_verb"
+    case logFailed = "log_failed"
     case rateLimited = "rate_limited"
     case notAllowed = "not_allowed"
     case notConnected = "not_connected"
@@ -39,6 +40,8 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
             "The request uses a protocol version this controller does not support."
         case .unknownVerb:
             "The request names a verb this controller does not have."
+        case .logFailed:
+            "The input action could not be logged."
         case .rateLimited:
             "The device has reached its input rate limit."
         case .notAllowed:
@@ -110,7 +113,7 @@ public struct AgentError: Error, Equatable, Sendable {
 }
 
 /// Verbs the controller understands.
-public enum AgentVerb: String, CaseIterable, Sendable {
+public enum AgentVerb: String, CaseIterable, Encodable, Sendable {
     case devices
     case connect
     case disconnect

@@ -276,7 +276,8 @@ public enum AgentTool {
             saveImage: images.save,
             canSend: AgentKeyboardAdapter.canSend,
             allowsDevice: AgentAllowlist(location: location).allows,
-            maxActionsPerSecond: maxActionsPerSecond
+            maxActionsPerSecond: maxActionsPerSecond,
+            recordAction: AgentActionLog(location: location).append
         )
         let server = try AgentSocketServer(location: location) {
             await daemon.reply(to: $0).line

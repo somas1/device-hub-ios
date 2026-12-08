@@ -189,6 +189,7 @@ struct AgentDaemonTests {
             saveImage: { [saved] in try saved.save($0, $1) },
             canSend: canSend,
             allowsDevice: { _ in true },
+            recordAction: { _ in },
             now: now
         )
     }

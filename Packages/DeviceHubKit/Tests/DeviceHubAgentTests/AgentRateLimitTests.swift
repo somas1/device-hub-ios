@@ -40,6 +40,19 @@ struct AgentRateLimitTests {
     }
 
     @Test
+    func withoutAnActionLoggerInputFailsClosed() async throws {
+        let daemon = AgentDaemon(client: harness.makeClient(), allowsDevice: { _ in true }, now: { clock.now })
+        try await showFrame()
+        await connect(daemon, "a")
+        await ready(daemon)
+
+        #expect(await harness.ask(daemon, button).contains(#""code":"log_failed""#))
+        #expect(await harness.devices.commands.entries.isEmpty)
+        #expect(await harness.ask(daemon, #"{"v":1,"verb":"release"}"#) == done)
+        await daemon.stop()
+    }
+
+    @Test
     func theWindowSlidesAtTheExactSecondAndExcludesOverLimitRequests() async throws {
         let daemon = harness.makeDaemon(now: { clock.now })
         try await showFrame()

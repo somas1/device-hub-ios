@@ -16,6 +16,7 @@ public actor AgentDaemon {
     package static let actionRateRange = 1 ... 100
 
     private let maxActionsPerSecond: Int
+    private let recordAction: @Sendable (AgentAction) throws -> Void
     private let client: DeviceHubClient
     private let discoveryWait: Duration
     private let now: @Sendable () -> Date
@@ -43,6 +44,8 @@ public actor AgentDaemon {
     /// `canSend` checks whether the transport can translate a key and its
     /// modifiers. Without it, keyboard requests fail closed.
     /// `allowsDevice` checks the current allowlist. Its default denies all devices.
+    /// `recordAction` must write a redacted record before any input can be sent.
+    /// Its default refuses all input requests.
     public init(
         client: DeviceHubClient,
         discoveryWait: Duration = .seconds(10),
@@ -52,10 +55,14 @@ public actor AgentDaemon {
         canSend: @escaping @Sendable (DeviceKey, KeyModifiers) -> Bool = { _, _ in false },
         allowsDevice: @escaping @Sendable (DeviceID) -> Bool = { _ in false },
         maxActionsPerSecond: Int = AgentDaemon.defaultMaxActionsPerSecond,
+        recordAction: @escaping @Sendable (AgentAction) throws -> Void = { _ in
+            throw AgentError(.logFailed)
+        },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.client = client
         self.maxActionsPerSecond = maxActionsPerSecond
+        self.recordAction = recordAction
         self.discoveryWait = discoveryWait
         self.now = now
         self.saveImage = saveImage
@@ -212,6 +219,7 @@ public actor AgentDaemon {
     }
 
     private func handle(_ request: AgentRequest, for device: DeviceID) async throws -> AgentReply {
+        let admission = AgentInputAdmission(verb: request.verb, rateLimit: maxActionsPerSecond, record: recordAction)
         switch request.verb {
         case .devices:
             throw AgentError(.badRequest)
@@ -252,7 +260,7 @@ public actor AgentDaemon {
             return .done
         case .tap:
             try await session(for: device)
-                .sendTap(pixel(request, .x, .y), rateLimit: maxActionsPerSecond)
+                .tap(pixel(request, .x, .y), admission: admission)
             return .done
         case .swipe, .drag:
             // A drag holds before it moves; a swipe does not.
@@ -262,20 +270,20 @@ public actor AgentDaemon {
                 to: pixel(request, .x2, .y2),
                 duration: .milliseconds(request.numbers[.durationMs] ?? (isDrag ? 600 : 300)),
                 hold: .milliseconds(isDrag ? request.numbers[.holdMs] ?? 500 : 0),
-                rateLimit: maxActionsPerSecond
+                admission: admission
             )
             return .done
         case .type, .key:
             guard let keyboard = request.keyboard else {
                 throw AgentError(.badRequest)
             }
-            try await sendKeyboard(keyboard, to: session(for: device))
+            try await sendKeyboard(keyboard, to: session(for: device), admission: admission)
             return .done
         case .button:
             guard let button = request.button else {
                 throw AgentError(.badRequest)
             }
-            try await session(for: device).send(.buttonTap(button), rateLimit: maxActionsPerSecond)
+            try await session(for: device).send(.buttonTap(button), admission: admission)
             return .done
         case .screenshot:
             let session = try session(for: device)
@@ -293,18 +301,20 @@ public actor AgentDaemon {
         }
     }
 
-    private func sendKeyboard(_ keyboard: AgentKeyboard, to session: AgentDeviceSession) async throws {
+    private func sendKeyboard(
+        _ keyboard: AgentKeyboard, to session: AgentDeviceSession, admission: AgentInputAdmission
+    ) async throws {
         switch keyboard {
         case let .text(keys):
             guard keys.allSatisfy({ canSend($0, []) }) else {
                 throw AgentError(.untypableText)
             }
-            try await session.type(keys, rateLimit: maxActionsPerSecond)
+            try await session.type(keys, admission: admission)
         case let .key(key, modifiers):
             guard canSend(key, modifiers) else {
                 throw AgentError(.untypableText)
             }
-            try await session.send(.keyTap(key, modifiers: modifiers), rateLimit: maxActionsPerSecond)
+            try await session.send(.keyTap(key, modifiers: modifiers), admission: admission)
         }
     }
 
