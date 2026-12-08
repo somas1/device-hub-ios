@@ -27,6 +27,7 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
     case noScreenshot = "no_screenshot"
     case staleScreenshot = "stale_screenshot"
     case outOfBounds = "out_of_bounds"
+    case untypableText = "untypable_text"
 
     var message: String {
         switch self {
@@ -72,6 +73,8 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
             "The screen or connection has changed since the last screenshot. Take a new one."
         case .outOfBounds:
             "The point is outside the last screenshot."
+        case .untypableText:
+            "The keyboard input cannot be translated."
         }
     }
 }
@@ -92,7 +95,7 @@ public struct AgentError: Error, Equatable, Sendable {
     }
 }
 
-/// Verbs the controller understands. Later changes add the input verbs.
+/// Verbs the controller understands.
 public enum AgentVerb: String, CaseIterable, Sendable {
     case devices
     case connect
@@ -103,6 +106,8 @@ public enum AgentVerb: String, CaseIterable, Sendable {
     case tap
     case swipe
     case drag
+    case type
+    case key
 }
 
 /// The whole-number fields a request may carry, by wire name.
@@ -122,7 +127,7 @@ private extension AgentVerb {
     /// Numbers the verb needs, and numbers it merely accepts.
     var numbers: (required: Set<AgentNumber>, optional: Set<AgentNumber>) {
         switch self {
-        case .devices, .connect, .disconnect, .status, .release: ([], [])
+        case .devices, .connect, .disconnect, .status, .release, .type, .key: ([], [])
         case .screenshot: ([], [.maxWidth])
         case .tap: ([.x, .y], [])
         case .swipe: ([.x1, .y1, .x2, .y2], [.durationMs])
@@ -140,6 +145,7 @@ public struct AgentRequest: Equatable, Sendable {
     public let device: DeviceID?
     /// The numbers the verb takes, and no others.
     public let numbers: [AgentNumber: Int]
+    let keyboard: AgentKeyboard?
 
     /// Widest image a `screenshot` may return.
     public var maxWidth: Int? {
@@ -157,11 +163,29 @@ public struct AgentRequest: Equatable, Sendable {
     }
 }
 
+/// The keyboard payload may contain private text even after decoding it to keys.
+extension AgentRequest: CustomDebugStringConvertible, CustomReflectable, CustomStringConvertible {
+    public var description: String {
+        "AgentRequest(<redacted>)"
+    }
+
+    public var debugDescription: String {
+        description
+    }
+
+    public var customMirror: Mirror {
+        Mirror(self, children: ["keyboard": "<redacted>"], displayStyle: .struct)
+    }
+}
+
 extension AgentRequest: Decodable {
     private enum Field: String, CodingKey, CaseIterable {
         case version = "v"
         case verb
         case device
+        case text
+        case key
+        case mods
     }
 
     private struct AnyField: CodingKey {
@@ -227,6 +251,29 @@ extension AgentRequest: Decodable {
         self.numbers = numbers
         self.verb = verb
         self.device = device.map(DeviceID.init(rawValue:))
+        keyboard = try Self.decodeKeyboard(fields, for: verb)
+    }
+
+    private static func decodeKeyboard(
+        _ fields: KeyedDecodingContainer<Field>,
+        for verb: AgentVerb
+    ) throws -> AgentKeyboard? {
+        guard
+            verb == .type || !fields.contains(.text),
+            verb == .key || (!fields.contains(.key) && !fields.contains(.mods))
+        else {
+            throw AgentError(.badRequest)
+        }
+
+        switch verb {
+        case .type:
+            return try AgentKeyboard(text: fields.decode(String.self, forKey: .text))
+        case .key:
+            let modifiers = fields.contains(.mods) ? try fields.decode([String].self, forKey: .mods) : []
+            return try AgentKeyboard(name: fields.decode(String.self, forKey: .key), modifiers: modifiers)
+        default:
+            return nil
+        }
     }
 }
 

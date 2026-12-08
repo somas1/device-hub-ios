@@ -16,6 +16,7 @@ public actor AgentDaemon {
     private let discoveryWait: Duration
     private let now: @Sendable () -> Date
     private let saveImage: @Sendable (DeviceID, Data) throws -> String
+    private let canSend: @Sendable (DeviceKey, KeyModifiers) -> Bool
 
     private var browse: Task<Void, Never>?
     /// The newest availability snapshot: every paired device, and whether
@@ -34,18 +35,22 @@ public actor AgentDaemon {
     /// `discoveryWait` is how long `connect` waits for the network to show
     /// a paired device before it gives up. `saveImage` writes one device's
     /// screenshot and returns its path; without one, screenshots fail.
+    /// `canSend` checks whether the transport can translate a key and its
+    /// modifiers. Without it, keyboard requests fail closed.
     public init(
         client: DeviceHubClient,
         discoveryWait: Duration = .seconds(10),
         saveImage: @escaping @Sendable (DeviceID, Data) throws -> String = { _, _ in
             throw AgentError(.screenshotFailed)
         },
+        canSend: @escaping @Sendable (DeviceKey, KeyModifiers) -> Bool = { _, _ in false },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.client = client
         self.discoveryWait = discoveryWait
         self.now = now
         self.saveImage = saveImage
+        self.canSend = canSend
         lastRequest = now()
     }
 
@@ -215,6 +220,12 @@ public actor AgentDaemon {
                 hold: .milliseconds(isDrag ? request.numbers[.holdMs] ?? 500 : 0)
             )
             return .done
+        case .type, .key:
+            guard let keyboard = request.keyboard else {
+                throw AgentError(.badRequest)
+            }
+            try await sendKeyboard(keyboard, to: openSession(request.device).1)
+            return .done
         case .screenshot:
             let (device, session) = try await openSession(request.device)
             return try await session.screenshot(maxWidth: request.maxWidth) { [saveImage] screenshot in
@@ -228,6 +239,21 @@ public actor AgentDaemon {
                     frameAgeMilliseconds: screenshot.frameAgeMilliseconds
                 )
             }
+        }
+    }
+
+    private func sendKeyboard(_ keyboard: AgentKeyboard, to session: AgentDeviceSession) async throws {
+        switch keyboard {
+        case let .text(keys):
+            guard keys.allSatisfy({ canSend($0, []) }) else {
+                throw AgentError(.untypableText)
+            }
+            try await session.type(keys)
+        case let .key(key, modifiers):
+            guard canSend(key, modifiers) else {
+                throw AgentError(.untypableText)
+            }
+            try await session.send(.keyTap(key, modifiers: modifiers))
         }
     }
 

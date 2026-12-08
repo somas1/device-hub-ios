@@ -2,8 +2,9 @@
 
 **In progress.** The tree includes `dh-agent pair` and `dh-agent serve`.
 The `devices`, `connect`, `disconnect`, `status`, `release`, `screenshot`,
-`tap`, `swipe`, and `drag` commands reach the daemon over its socket.
-The screenshot and touch commands still await on-device verification.
+`tap`, `swipe`, `drag`, `type`, and `key` commands reach the daemon over
+its socket. A tap and a swipe have each been run once on one iPad. Device
+verification is pending for `drag`, `type`, and `key`.
 See [Order of work](#order-of-work) for the remaining steps.
 
 ## Goal
@@ -141,8 +142,8 @@ contents, or addresses. Only `pair` prints anything before its result.
 | `dh-agent tap X Y [--device ID]` | Touch down, then up, at one point. |
 | `dh-agent swipe X1 Y1 X2 Y2 [--ms N] [--device ID]` | Touch down, move along a line, then up. Movement defaults to 300 ms and accepts 0 to 10000 ms. |
 | `dh-agent drag X1 Y1 X2 Y2 [--ms N] [--hold-ms N] [--device ID]` | Hold before moving. Movement defaults to 600 ms and the hold defaults to 500 ms. Each accepts 0 to 10000 ms. |
-| `dh-agent type TEXT` | Type text as key taps. |
-| `dh-agent key NAME [--mods cmd,shift,…]` | Tap one named key with modifiers. |
+| `dh-agent type TEXT [--device ID]` | Type one text argument of 1 to 2000 characters as key taps. Quote it if it contains spaces. |
+| `dh-agent key NAME [--mods cmd,shift,…] [--device ID]` | Tap one named key or character. Pass optional modifiers as a comma-separated list. |
 | `dh-agent button NAME` | Tap `home`, `lock`, `siri`, `volume-up`, `volume-down`, or `mute`. |
 | `dh-agent release` | Release every key, touch, and button this controller may be holding. |
 | `dh-agent mcp` | Serve the same verbs as MCP tools on standard input and output. |
@@ -202,11 +203,16 @@ One connection carries one request and one reply. A request with an unknown
 version, verb, or field is refused, and a line longer than 64 KiB is closed
 unanswered. Requests run strictly one after another, across all devices.
 
+On the wire, `type` requires a string field named `text`. The `key` verb
+requires a string field named `key` and accepts an optional `mods` array
+of strings. Omit `mods` or pass an empty array for no modifiers. These
+fields are accepted only by their respective verbs.
+
 A failure reply names one code from a fixed list. The codes so far:
 
 | Code | Meaning |
 | --- | --- |
-| `bad_request` | Not a JSON object, a field of the wrong type, or an unknown field. |
+| `bad_request` | A malformed request, an unexpected field, an unknown key name or modifier, or text outside the allowed length. |
 | `unsupported_version` | `v` is not `1`. |
 | `unknown_verb` | The verb is not one the controller has. |
 | `not_connected` | No session is open for the device. |
@@ -227,6 +233,7 @@ A failure reply names one code from a fixed list. The codes so far:
 | `no_screenshot` | The daemon has yet to return a screenshot for the device. |
 | `stale_screenshot` | The orientation, native size, or connection has changed since the last screenshot. |
 | `out_of_bounds` | A touch point is outside the last screenshot. |
+| `untypable_text` | The transport cannot translate a character or key combination. The keyboard request sends nothing. |
 
 A failure that came from the transport also carries `"reason"`, one name
 from the transport's own fixed list of errors, for example
@@ -246,8 +253,8 @@ the daemon, exactly like the CLI. The tool names and inputs are:
 | `tap` | `device?`, `x`, `y` (integers) |
 | `swipe` | `device?`, `x1`, `y1`, `x2`, `y2`, `duration_ms?` |
 | `drag` | `device?`, `x1`, `y1`, `x2`, `y2`, `duration_ms?`, `hold_ms?` |
-| `type` | `device?`, `text` (string) |
-| `key` | `device?`, `name` (string), `modifiers?` (array of `cmd`, `ctrl`, `opt`, `shift`) |
+| `type` | `device?`, `text` (string of 1 to 2000 characters) |
+| `key` | `device?`, `name` (named key or single character), `modifiers?` (array of `cmd`, `ctrl`, `opt`, `shift`) |
 | `button` | `device?`, `name` (one of the six button names) |
 | `release` | `device?` |
 
@@ -313,14 +320,27 @@ it ends, so the controller bounds the movement and hold durations.
 
 ## Keyboard
 
-`type` covers the characters of the US layout that `NativeKeyboardMap`
-already translates. The whole string is checked first; if any character has
-no mapping, nothing is sent. Each character is one key tap, and a tap with
-modifiers uses the existing ordering (modifiers alone, then with the key,
-then alone again), because a target can otherwise read the key unmodified.
+`type` accepts the printable US-layout characters that `NativeKeyboardMap`
+already translates. A line feed (`\n`) or carriage return (`\r`) on its own
+taps Return, a tab taps Tab, and a space taps Space. The controller checks
+that every character can be translated before sending any taps. Each
+character becomes one key tap.
+The transport's existing encoder adds Shift for capitals and shifted symbols.
 
-`key` taps one named key (`return`, `escape`, `tab`, `delete`, `space`, the
-four arrows, or a single character) with optional modifiers.
+One `type` request holds the daemon queue and accepts 1 to 2000 characters.
+The controller adds no pauses between taps. On the command line, `TEXT`
+cannot begin with `--`, which starts an option.
+
+`key` taps one named key (`return`, `escape`, `tab`, `delete`, `space`,
+`up`, `down`, `left`, or `right`) or one character. It accepts the
+modifiers `cmd`, `ctrl`, `opt`, and `shift` and uses the same translation
+check as `type`. Both verbs use the normal input readiness gate and can
+run without a screenshot.
+
+If a send fails during `type` or the session loses readiness before the
+next tap, the controller stops and attempts the release-all barrier before
+reporting the failure. The reply gives no count of taps sent. Typed text and
+key names never appear in the controller's logs, replies, or error messages.
 
 Other layouts and text input through the pasteboard are open questions.
 

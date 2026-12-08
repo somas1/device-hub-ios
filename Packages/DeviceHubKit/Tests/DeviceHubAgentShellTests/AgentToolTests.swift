@@ -185,7 +185,12 @@ struct AgentToolTests {
         (["serve", "--idle-seconds", "soon"], .badRequest),
         (["serve", "--idle-seconds", "0"], .badRequest),
         (["serve", "--device", "a"], .badRequest),
-        (["pair", "--device", "a"], .badRequest)
+        (["pair", "--device", "a"], .badRequest),
+        (["type"], .badRequest),
+        (["type", "a", "7"], .badRequest),
+        (["type", "--synthetic"], .badRequest),
+        (["key"], .badRequest),
+        (["key", "a", "7"], .badRequest)
     ])
     func aBadCommandLineIsRefusedWithoutTouchingTheSocket(
         arguments: [String],
@@ -413,6 +418,30 @@ struct AgentToolTests {
             await run("swipe", "0", "0", "3", "1", "--hold-ms", "5")
                 == (failure(.badRequest), 1)
         )
+
+        stop.continuation.yield()
+        _ = await serving.value
+    }
+
+    @Test
+    func keyboardCommandsReachTheDaemonAndUseItsTranslationCheck() async throws {
+        let serving = try await startServing("--idle-seconds", "600")
+        #expect(await run("connect", "--device", "a") == ("{\"ok\":true}\n", 0))
+
+        #expect(await run("type", "7 aB!?", "--device", "a") == (failure(.notReady), 1))
+        #expect(await run("type", "7") == (failure(.notReady), 1))
+        #expect(await run("key", "0") == (failure(.notReady), 1))
+        #expect(await run("key", "tab", "--mods", "cmd,shift") == (failure(.notReady), 1))
+        #expect(await run("key", "tab", "--mods", "cmd,,shift") == (failure(.badRequest), 1))
+        #expect(await run("key", "tab", "--mods", "") == (failure(.badRequest), 1))
+        #expect(await run("type", "x", "--mods", "cmd") == (failure(.badRequest), 1))
+        #expect(await run("type", "") == (failure(.badRequest), 1))
+        #expect(await run("key", "synthetic_unknown_key") == (failure(.badRequest), 1))
+        let untypable = #"{"error":{"code":"untypable_text","message":"The keyboard input cannot be translated."},"ok":false}"# + "\n"
+        #expect(await run("type", "7🧪") == (untypable, 1))
+        #expect(await run("key", "é") == (untypable, 1))
+        #expect(await log.entries == ["connect"])
+        #expect(progress.all.isEmpty)
 
         stop.continuation.yield()
         _ = await serving.value

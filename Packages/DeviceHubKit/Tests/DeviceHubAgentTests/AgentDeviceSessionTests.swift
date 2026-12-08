@@ -77,7 +77,8 @@ struct SessionHarness {
 
     init(
         connectFailure: DeviceHubError? = nil,
-        duringSleep: @escaping @Sendable () async -> Void = {}
+        duringSleep: @escaping @Sendable () async -> Void = {},
+        duringCommand: @escaping @Sendable (DeviceCommand) async -> Void = { _ in }
     ) {
         let events = events
         let frames = frames
@@ -102,7 +103,10 @@ struct SessionHarness {
                     ),
                     events: events.stream,
                     frames: frames.stream,
-                    command: { try await log.record(.command($0)) },
+                    command: {
+                        try await log.record(.command($0))
+                        await duringCommand($0)
+                    },
                     disconnect: { try await log.record(.disconnect) }
                 )
             },
