@@ -46,6 +46,12 @@ private enum AgentCommand {
         }
         var request: [String: Any] = ["v": AgentRequest.version, "verb": name]
         request["device"] = options.removeValue(forKey: "device")
+        if let width = options.removeValue(forKey: "max-width") {
+            guard let width = Int(width) else {
+                throw AgentError(.badRequest)
+            }
+            request["max_width"] = width
+        }
         guard options.isEmpty else {
             throw AgentError(.badRequest)
         }
@@ -165,10 +171,14 @@ public enum AgentTool {
         guard let deviceHub = try? await client() else {
             throw AgentError(.transportUnavailable)
         }
-        let daemon = AgentDaemon(client: deviceHub)
+        let images = AgentImageStore(location: location)
+        let daemon = AgentDaemon(client: deviceHub, saveImage: images.save)
         let server = try AgentSocketServer(location: location) {
             await daemon.reply(to: $0).line
         }
+        // The server holds the lock, so these are a dead daemon's leftovers.
+        images.clear()
+        defer { images.clear() }
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 for await _ in stop {

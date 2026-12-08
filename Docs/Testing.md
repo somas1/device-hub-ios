@@ -59,6 +59,11 @@ The rest of the tool's behaviour is tested in the package
 `mise run test:swift`); the socket tests use a fresh directory under the
 temporary directory.
 
+The controller's test transports deliver decoded frames on a session's frame
+stream, as the real transport does, never as session events. Screenshot tests
+use small synthetic images made in the test: one red corner on a blue field
+shows which way an image was turned. No test uses a real screen.
+
 Run `mise run setup` in a new checkout or worktree before this task. If
 Xcode plans a build while `Rust/Artifacts/DeviceHubFFI.xcframework` is
 missing, it can keep reporting the framework as missing after it is built.

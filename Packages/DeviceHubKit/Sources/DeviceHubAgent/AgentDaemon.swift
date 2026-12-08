@@ -15,6 +15,7 @@ public actor AgentDaemon {
     private let client: DeviceHubClient
     private let discoveryWait: Duration
     private let now: @Sendable () -> Date
+    private let saveImage: @Sendable (DeviceID, Data) throws -> String
 
     private var browse: Task<Void, Never>?
     /// The newest availability snapshot: every paired device, and whether
@@ -31,15 +32,20 @@ public actor AgentDaemon {
     private var tail: Task<Void, Never>?
 
     /// `discoveryWait` is how long `connect` waits for the network to show
-    /// a paired device before it gives up.
+    /// a paired device before it gives up. `saveImage` writes one device's
+    /// screenshot and returns its path; without one, screenshots fail.
     public init(
         client: DeviceHubClient,
         discoveryWait: Duration = .seconds(10),
+        saveImage: @escaping @Sendable (DeviceID, Data) throws -> String = { _, _ in
+            throw AgentError(.screenshotFailed)
+        },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.client = client
         self.discoveryWait = discoveryWait
         self.now = now
+        self.saveImage = saveImage
         lastRequest = now()
     }
 
@@ -179,8 +185,7 @@ public actor AgentDaemon {
             try await session.start()
             return .done
         case .disconnect:
-            let session = try await openSession(request.device)
-            await session.stop()
+            try await openSession(request.device).1.stop()
             return .done
         case .status:
             if let device = request.device, sessions[device] == nil {
@@ -192,28 +197,40 @@ public actor AgentDaemon {
                     )
                 )
             }
-            return try await .status(openSession(request.device).status())
+            return try await .status(openSession(request.device).1.status())
         case .release:
-            try await openSession(request.device).release()
+            try await openSession(request.device).1.release()
             return .done
+        case .screenshot:
+            let (device, session) = try await openSession(request.device)
+            let screenshot = try await session.screenshot(maxWidth: request.maxWidth)
+            guard let path = try? saveImage(device, screenshot.png) else {
+                throw AgentError(.screenshotFailed)
+            }
+            return .screenshot(
+                path: path,
+                size: screenshot.size,
+                orientation: screenshot.orientation,
+                frameAgeMilliseconds: screenshot.frameAgeMilliseconds
+            )
         }
     }
 
     /// The named device's session, or the only open one when none is named.
     private func openSession(
         _ device: DeviceID?
-    ) async throws -> AgentDeviceSession {
+    ) async throws -> (DeviceID, AgentDeviceSession) {
         if let device {
             guard let session = sessions[device] else {
                 throw AgentError(.notConnected)
             }
-            return session
+            return (device, session)
         }
-        var open: [AgentDeviceSession] = []
-        for session in sessions.values
+        var open: [(DeviceID, AgentDeviceSession)] = []
+        for (device, session) in sessions
             where await session.status().phase != .disconnected
         {
-            open.append(session)
+            open.append((device, session))
         }
         guard open.count == 1 else {
             throw AgentError(.deviceRequired)

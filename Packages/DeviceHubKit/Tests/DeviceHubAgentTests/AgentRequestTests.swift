@@ -40,7 +40,12 @@ struct AgentRequestTests {
         (#"{"v":1,"verb":"reboot"}"#, .unknownVerb),
         (#"{"v":1,"verb":"status","device":""}"#, .badRequest),
         (#"{"v":1,"verb":"status","device":5}"#, .badRequest),
-        (#"{"v":1,"verb":"status","extra":1}"#, .badRequest)
+        (#"{"v":1,"verb":"status","extra":1}"#, .badRequest),
+        (#"{"v":1,"verb":"status","max_width":400}"#, .badRequest),
+        (#"{"v":1,"verb":"screenshot","max_width":0}"#, .badRequest),
+        (#"{"v":1,"verb":"screenshot","max_width":-4}"#, .badRequest),
+        (#"{"v":1,"verb":"screenshot","max_width":1.5}"#, .badRequest),
+        (#"{"v":1,"verb":"screenshot","max_width":"400"}"#, .badRequest)
     ])
     func aMalformedOrUnknownRequestIsRefused(
         line: String,
@@ -157,6 +162,34 @@ struct AgentRequestTests {
                 ).line
             )
                 == #"{"device":"device-a","name":"Synthetic iPad","ok":true,"product_type":"iPad0,0"}"#
+                + "\n"
+        )
+    }
+
+    @Test
+    func aScreenshotRequestMayLimitTheWidth() throws {
+        let limited = try AgentRequest(
+            line: Data(#"{"v":1,"verb":"screenshot","max_width":400}"#.utf8)
+        )
+        let whole = try AgentRequest(line: Data(#"{"v":1,"verb":"screenshot"}"#.utf8))
+
+        #expect(limited.verb == .screenshot)
+        #expect(limited.maxWidth == 400)
+        #expect(whole.maxWidth == nil)
+    }
+
+    @Test
+    func aScreenshotReplyNamesTheFileAndDescribesTheImage() {
+        let reply = AgentReply.screenshot(
+            path: "/synthetic/shot.png",
+            size: PixelSize(width: 20, height: 40),
+            orientation: .portraitUpsideDown,
+            frameAgeMilliseconds: 250
+        )
+
+        #expect(
+            text(reply.line)
+                == #"{"frame_age_ms":250,"height":40,"ok":true,"orientation":"portrait_upside_down","path":"/synthetic/shot.png","width":20}"#
                 + "\n"
         )
     }

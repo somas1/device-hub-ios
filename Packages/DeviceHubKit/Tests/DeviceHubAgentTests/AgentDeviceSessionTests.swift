@@ -118,6 +118,17 @@ private struct Harness {
         try show(frame: 1, generation: generation)
     }
 
+    /// Waits until the session holds a frame it can turn into an image.
+    func waitForScreenshot() async throws -> AgentScreenshot {
+        for _ in 0 ..< 2000 {
+            if let screenshot = try? await session.screenshot(maxWidth: nil) {
+                return screenshot
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        throw AgentError(.noFrame)
+    }
+
     /// Waits until the session has applied the events sent so far.
     func waitForStatus(
         _ matches: @Sendable (AgentDeviceStatus) -> Bool
@@ -341,5 +352,95 @@ struct AgentDeviceSessionTests {
             await harness.log.entries
                 == [.connect, .command(.releaseAllInput), .disconnect]
         )
+    }
+
+    @Test
+    func aScreenshotNeedsAnOpenSessionAndAFrame() async throws {
+        let harness = Harness()
+        await #expect(throws: AgentError(.notConnected)) {
+            try await harness.session.screenshot(maxWidth: nil)
+        }
+
+        try await harness.session.start()
+
+        await #expect(throws: AgentError(.noFrame)) {
+            try await harness.session.screenshot(maxWidth: nil)
+        }
+    }
+
+    @Test
+    func aScreenshotIsTheNewestFrameWithItsSizeOrientationAndAge() async throws {
+        let harness = Harness()
+        try await harness.session.start()
+        try harness.frames.continuation.yield(
+            syntheticFrame(
+                width: 40, height: 20, turn: .clockwise,
+                generation: harness.generation,
+                receivedAt: Harness.time.addingTimeInterval(-0.25)
+            )
+        )
+
+        let screenshot = try await harness.waitForScreenshot()
+
+        #expect(screenshot.size == PixelSize(width: 20, height: 40))
+        #expect(screenshot.orientation == .portrait)
+        #expect(screenshot.frameAgeMilliseconds == 250)
+        #expect(!screenshot.png.isEmpty)
+        #expect(
+            try await harness.session.screenshot(maxWidth: 10).size
+                == PixelSize(width: 10, height: 20)
+        )
+    }
+
+    @Test
+    func aFrameFromAnotherConnectionIsNeverShown() async throws {
+        let harness = Harness()
+        try await harness.session.start()
+        try harness.frames.continuation.yield(
+            syntheticFrame(
+                width: 4, height: 2,
+                generation: SessionGeneration(rawValue: Harness.uuid(2))
+            )
+        )
+        // Long enough for the session to have looked at the frame.
+        try await Task.sleep(for: .milliseconds(50))
+
+        await #expect(throws: AgentError(.noFrame)) {
+            try await harness.session.screenshot(maxWidth: nil)
+        }
+    }
+
+    @Test
+    func aClosedSessionKeepsNoFrame() async throws {
+        let harness = Harness()
+        try await harness.session.start()
+        try harness.frames.continuation.yield(
+            syntheticFrame(width: 4, height: 2, generation: harness.generation)
+        )
+        _ = try await harness.waitForScreenshot()
+
+        await harness.session.stop()
+
+        await #expect(throws: AgentError(.notConnected)) {
+            try await harness.session.screenshot(maxWidth: nil)
+        }
+    }
+
+    @Test
+    func aReconnectLeavesNoScreenshotUntilANewFrameArrives() async throws {
+        let harness = Harness()
+        try await harness.session.start()
+        try harness.show(frame: 1)
+        _ = try await harness.waitForScreenshot()
+        let next = SessionGeneration(rawValue: Harness.uuid(2))
+
+        harness.send(.reconnected(next))
+        try await harness.waitForStatus { $0.frameAgeMilliseconds == nil }
+
+        await #expect(throws: AgentError(.noFrame)) {
+            try await harness.session.screenshot(maxWidth: nil)
+        }
+        try harness.show(frame: 1, generation: next)
+        _ = try await harness.waitForScreenshot()
     }
 }

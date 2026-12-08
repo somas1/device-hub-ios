@@ -4,6 +4,31 @@ import DeviceHubCore
 import Foundation
 import Testing
 
+/// Fake image store: remembers what it was given, or refuses.
+private final class SavedImages: @unchecked Sendable {
+    private let lock = NSLock()
+    private var failing = false
+    private var images: [String: Data] = [:]
+
+    var all: [String: Data] {
+        lock.withLock { images }
+    }
+
+    func failSaves() {
+        lock.withLock { failing = true }
+    }
+
+    func save(_ device: DeviceID, _ png: Data) throws -> String {
+        try lock.withLock {
+            if failing {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            images[device.rawValue] = png
+            return "/synthetic/\(device.rawValue).png"
+        }
+    }
+}
+
 /// Fake transport for several devices: records what was asked, in order.
 private actor FakeDevices {
     private(set) var entries: [String] = []
@@ -14,6 +39,14 @@ private actor FakeDevices {
     private var reachable: Set<String>? = ["a", "b"]
     private var gate: AsyncStream<Void>?
     private var streams: [AsyncThrowingStream<SessionUpdate, Error>.Continuation] = []
+    /// The frame every new session shows, if any.
+    private var frame: RemoteDisplayFrame?
+
+    func show(frame: RemoteDisplayFrame) {
+        self.frame = frame
+    }
+
+    static let sessionID = UUID()
 
     func record(_ entry: String) {
         entries.append(entry)
@@ -100,7 +133,7 @@ private actor FakeDevices {
         let events = AsyncThrowingStream<SessionUpdate, Error>.makeStream()
         streams.append(events.continuation)
         return DeviceSession(
-            id: DeviceSessionID(rawValue: UUID()),
+            id: DeviceSessionID(rawValue: Self.sessionID),
             device: DeviceSummary(
                 id: deviceID,
                 name: "Synthetic iPad",
@@ -110,7 +143,11 @@ private actor FakeDevices {
                 reachability: .reachable
             ),
             events: events.stream,
-            frames: AsyncStream { $0.finish() },
+            frames: AsyncStream { [frame] in
+                if let frame {
+                    $0.yield(frame)
+                }
+            },
             command: { [self] command in
                 let name = command == .releaseAllInput ? "release" : "input"
                 await record("\(name) \(deviceID.rawValue)")
@@ -124,6 +161,7 @@ private actor FakeDevices {
 
 struct AgentDaemonTests {
     private let devices = FakeDevices()
+    private let saved = SavedImages()
 
     private func makeDaemon(
         discoveryWait: Duration = .seconds(5),
@@ -142,7 +180,12 @@ struct AgentDaemonTests {
             Task { await devices.watch(watcher) }
             return stream
         }
-        return AgentDaemon(client: client, discoveryWait: discoveryWait, now: now)
+        return AgentDaemon(
+            client: client,
+            discoveryWait: discoveryWait,
+            saveImage: { [saved] in try saved.save($0, $1) },
+            now: now
+        )
     }
 
     /// What the transport was asked, without the store reads and the browse.
@@ -484,6 +527,69 @@ struct AgentDaemonTests {
         _ = await ask(daemon, #"{"v":1,"verb":"status","device":"a"}"#)
         clock.advance(by: 5)
         #expect(await daemon.idleTime() == 5)
+    }
+
+    @Test
+    func aScreenshotIsSavedAndDescribed() async throws {
+        try await devices.show(
+            frame: syntheticFrame(
+                width: 40, height: 20, turn: .clockwise,
+                orientation: .portrait,
+                generation: SessionGeneration(rawValue: FakeDevices.sessionID),
+                receivedAt: Date(timeIntervalSince1970: 100)
+            )
+        )
+        let daemon = makeDaemon(now: { Date(timeIntervalSince1970: 101) })
+        _ = await ask(daemon, #"{"v":1,"verb":"connect","device":"a"}"#)
+
+        var reply = ""
+        for _ in 0 ..< 2000 where !reply.contains("path") {
+            reply = await ask(daemon, #"{"v":1,"verb":"screenshot","max_width":10}"#)
+            try await Task.sleep(for: .milliseconds(1))
+        }
+
+        #expect(
+            reply
+                == #"{"frame_age_ms":1000,"height":20,"ok":true,"orientation":"portrait","path":"/synthetic/a.png","width":10}"#
+        )
+        #expect(saved.all["a"]?.isEmpty == false)
+    }
+
+    @Test
+    func aScreenshotNeedsASessionAndAFrame() async {
+        let daemon = makeDaemon()
+
+        #expect(
+            await ask(daemon, #"{"v":1,"verb":"screenshot","device":"a"}"#)
+                == failure(.notConnected)
+        )
+        _ = await ask(daemon, #"{"v":1,"verb":"connect","device":"a"}"#)
+        #expect(
+            await ask(daemon, #"{"v":1,"verb":"screenshot"}"#)
+                == failure(.noFrame)
+        )
+        #expect(saved.all.isEmpty)
+    }
+
+    @Test
+    func aScreenshotThatCannotBeSavedIsReportedAsFailed() async throws {
+        try await devices.show(
+            frame: syntheticFrame(
+                width: 4, height: 2,
+                generation: SessionGeneration(rawValue: FakeDevices.sessionID)
+            )
+        )
+        saved.failSaves()
+        let daemon = makeDaemon()
+        _ = await ask(daemon, #"{"v":1,"verb":"connect","device":"a"}"#)
+
+        var reply = failure(.noFrame)
+        for _ in 0 ..< 2000 where reply == failure(.noFrame) {
+            reply = await ask(daemon, #"{"v":1,"verb":"screenshot"}"#)
+            try await Task.sleep(for: .milliseconds(1))
+        }
+
+        #expect(reply == failure(.screenshotFailed))
     }
 }
 

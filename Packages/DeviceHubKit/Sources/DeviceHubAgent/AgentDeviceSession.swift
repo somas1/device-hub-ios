@@ -10,6 +10,9 @@ import Foundation
 /// session closes sends the release-all barrier first and then disconnects.
 public actor AgentDeviceSession {
     private struct Open {
+        /// The newest frame of this connection. Screen contents: it leaves
+        /// only as a screenshot and is dropped when the session closes.
+        var frame: RemoteDisplayFrame?
         let frameObserver: Task<Void, Never>
         let observer: Task<Void, Never>
         let session: DeviceSession
@@ -69,7 +72,7 @@ public actor AgentDeviceSession {
         // never as a session event, so the input gate learns of it here.
         let frameObserver = Task { [weak self] in
             for await frame in session.frames {
-                await self?.apply(frame.metadata, from: session.id)
+                await self?.apply(frame, from: session.id)
             }
         }
         open = Open(
@@ -121,6 +124,28 @@ public actor AgentDeviceSession {
         }
     }
 
+    /// The newest frame of the open session as an upright PNG.
+    public func screenshot(maxWidth: Int?) throws -> AgentScreenshot {
+        guard let open else {
+            throw AgentError(.notConnected)
+        }
+        // A frame kept from before a reconnect is not the current screen.
+        guard
+            let frame = open.frame,
+            frame.metadata.generation == open.state.generation
+        else {
+            throw AgentError(.noFrame)
+        }
+        let image = try AgentImage.png(of: frame, maxWidth: maxWidth)
+        let age = now().timeIntervalSince(frame.metadata.receivedAt)
+        return AgentScreenshot(
+            png: image.data,
+            size: image.size,
+            orientation: frame.metadata.orientation,
+            frameAgeMilliseconds: max(0, Int((age * 1000).rounded()))
+        )
+    }
+
     /// Releases everything this session may be holding. Allowed whenever a
     /// session is open, including while ordinary input is refused.
     public func release() async throws {
@@ -150,9 +175,13 @@ public actor AgentDeviceSession {
         )
     }
 
-    private func apply(_ screen: ScreenMetadata, from id: DeviceSessionID) {
+    private func apply(_ frame: RemoteDisplayFrame, from id: DeviceSessionID) {
         guard open?.session.id == id else {
             return
+        }
+        let screen = frame.metadata
+        if screen.generation == open?.state.generation {
+            open?.frame = frame
         }
         let event: DeviceSessionEvent = switch screen {
         case let .screenshot(metadata): .screenshot(metadata)

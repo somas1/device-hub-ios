@@ -22,6 +22,8 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
     case pairingFailed = "pairing_failed"
     case transportUnavailable = "transport_unavailable"
     case storeUnavailable = "store_unavailable"
+    case noFrame = "no_frame"
+    case screenshotFailed = "screenshot_failed"
 
     var message: String {
         switch self {
@@ -57,6 +59,10 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
             "The controller's transport could not be built."
         case .storeUnavailable:
             "The stored pairings could not be read."
+        case .noFrame:
+            "No picture of the device's screen has arrived yet."
+        case .screenshotFailed:
+            "The screenshot could not be made or saved."
         }
     }
 }
@@ -84,6 +90,7 @@ public enum AgentVerb: String, CaseIterable, Sendable {
     case disconnect
     case status
     case release
+    case screenshot
 }
 
 /// One request line, checked strictly: an unknown version, verb, or field,
@@ -93,6 +100,8 @@ public struct AgentRequest: Equatable, Sendable {
 
     public let verb: AgentVerb
     public let device: DeviceID?
+    /// Widest image a `screenshot` may return. Only that verb takes it.
+    public let maxWidth: Int?
 
     public init(line: Data) throws {
         do {
@@ -110,6 +119,7 @@ extension AgentRequest: Decodable {
         case version = "v"
         case verb
         case device
+        case maxWidth = "max_width"
     }
 
     private struct AnyField: CodingKey {
@@ -150,6 +160,14 @@ extension AgentRequest: Decodable {
             throw AgentError(.badRequest)
         }
 
+        let maxWidth = try fields.decodeIfPresent(Int.self, forKey: .maxWidth)
+        if let maxWidth {
+            guard verb == .screenshot, maxWidth > 0 else {
+                throw AgentError(.badRequest)
+            }
+        }
+
+        self.maxWidth = maxWidth
         self.verb = verb
         self.device = device.map(DeviceID.init(rawValue:))
     }
@@ -191,6 +209,13 @@ public enum AgentReply: Equatable, Sendable {
     /// One step of a pairing attempt. Every step but the last is an event
     /// line; `paired` is the command's result.
     case pairing(PairingEvent)
+    /// Where the image was written, and what it shows. Never the pixels.
+    case screenshot(
+        path: String,
+        size: PixelSize,
+        orientation: ScreenOrientation,
+        frameAgeMilliseconds: Int
+    )
     case failure(AgentError)
 
     public var line: Data {
@@ -222,6 +247,17 @@ public enum AgentReply: Equatable, Sendable {
             object["device"] = device.id.rawValue
             object["name"] = device.name
             object["product_type"] = device.productType
+        case let .screenshot(path, size, orientation, frameAge):
+            object["path"] = path
+            object["width"] = size.width
+            object["height"] = size.height
+            object["frame_age_ms"] = frameAge
+            object["orientation"] = switch orientation {
+            case .portrait: "portrait"
+            case .portraitUpsideDown: "portrait_upside_down"
+            case .landscapeLeft: "landscape_left"
+            case .landscapeRight: "landscape_right"
+            }
         case let .failure(error):
             var failure = ["code": error.code.rawValue, "message": error.message]
             // `incorrectPairingCode` is written `incorrect_pairing_code`.
