@@ -1,3 +1,4 @@
+import CoreGraphics
 import DeviceHubAgent
 import DeviceHubClient
 import DeviceHubCore
@@ -86,26 +87,35 @@ private struct Harness {
         )
     }
 
-    func frame(
-        _ sequenceNumber: UInt64,
+    /// Shows one decoded frame on the frame stream. The transport reports
+    /// frames only there, never as session events.
+    func show(
+        frame sequenceNumber: UInt64,
         generation: SessionGeneration? = nil
-    ) -> DeviceSessionEvent {
-        .videoFrame(
-            FrameMetadata(
+    ) throws {
+        let context = try #require(CGContext(
+            data: nil, width: 2, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        try frames.continuation.yield(RemoteDisplayFrame(
+            metadata: .videoFrame(FrameMetadata(
                 generation: generation ?? self.generation,
                 sequenceNumber: sequenceNumber,
                 receivedAt: Self.time.addingTimeInterval(-0.25),
-                pixelSize: PixelSize(width: 100, height: 200),
+                pixelSize: PixelSize(width: 2, height: 4),
                 orientation: .portrait
-            )
-        )
+            )),
+            image: #require(context.makeImage()),
+            displayTurn: .upright
+        ))
     }
 
     /// Sends the three signals the input gate needs, for one generation.
-    func makeReady(generation: SessionGeneration? = nil) {
+    func makeReady(generation: SessionGeneration? = nil) throws {
         send(.phaseChanged(.ready), generation: generation)
         send(.hidReadinessChanged(.ready), generation: generation)
-        send(frame(1, generation: generation), generation: generation)
+        try show(frame: 1, generation: generation)
     }
 
     /// Waits until the session has applied the events sent so far.
@@ -159,7 +169,7 @@ struct AgentDeviceSessionTests {
             try await harness.session.send(Harness.tap)
         }
 
-        harness.send(harness.frame(1))
+        try harness.show(frame: 1)
         try await harness.waitForStatus(\.inputEnabled)
         try await harness.session.send(Harness.tap)
 
@@ -180,7 +190,7 @@ struct AgentDeviceSessionTests {
     func aReconnectClosesTheGateAndReplaysNothing() async throws {
         let harness = Harness()
         try await harness.session.start()
-        harness.makeReady()
+        try harness.makeReady()
         try await harness.waitForStatus(\.inputEnabled)
         let next = SessionGeneration(rawValue: Harness.uuid(2))
 
@@ -190,8 +200,8 @@ struct AgentDeviceSessionTests {
             try await harness.session.send(Harness.tap)
         }
         // A late event from the old connection must not reopen the gate.
-        harness.send(harness.frame(2))
-        harness.makeReady(generation: next)
+        try harness.show(frame: 2)
+        try harness.makeReady(generation: next)
         try await harness.waitForStatus(\.inputEnabled)
 
         #expect(await harness.log.entries == [.connect])
@@ -251,7 +261,7 @@ struct AgentDeviceSessionTests {
     func aTransportFailureWhileSendingIsReportedWithoutDetail() async throws {
         let harness = Harness()
         try await harness.session.start()
-        harness.makeReady()
+        try harness.makeReady()
         try await harness.waitForStatus(\.inputEnabled)
         await harness.log.failCommands(with: .connectionLost)
 
@@ -264,7 +274,7 @@ struct AgentDeviceSessionTests {
     func stopReleasesInputThenDisconnectsExactlyOnce() async throws {
         let harness = Harness()
         try await harness.session.start()
-        harness.makeReady()
+        try harness.makeReady()
         try await harness.waitForStatus(\.inputEnabled)
 
         await harness.session.stop()
@@ -298,7 +308,7 @@ struct AgentDeviceSessionTests {
     func aSessionThatEndsIsReleasedTornDownAndCanBeStartedAgain() async throws {
         let harness = Harness()
         try await harness.session.start()
-        harness.makeReady()
+        try harness.makeReady()
         try await harness.waitForStatus(\.inputEnabled)
 
         harness.send(.ended(.connectionLost))

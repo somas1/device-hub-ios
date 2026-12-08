@@ -10,6 +10,7 @@ import Foundation
 /// session closes sends the release-all barrier first and then disconnects.
 public actor AgentDeviceSession {
     private struct Open {
+        let frameObserver: Task<Void, Never>
         let observer: Task<Void, Never>
         let session: DeviceSession
         var state: RemoteSessionState
@@ -64,7 +65,15 @@ public actor AgentDeviceSession {
             }
             await self?.close(session.id)
         }
+        // The transport reports a decoded frame only on the frame stream,
+        // never as a session event, so the input gate learns of it here.
+        let frameObserver = Task { [weak self] in
+            for await frame in session.frames {
+                await self?.apply(frame.metadata, from: session.id)
+            }
+        }
         open = Open(
+            frameObserver: frameObserver,
             observer: observer,
             session: session,
             state: RemoteSessionState(
@@ -141,6 +150,18 @@ public actor AgentDeviceSession {
         )
     }
 
+    private func apply(_ screen: ScreenMetadata, from id: DeviceSessionID) {
+        guard open?.session.id == id else {
+            return
+        }
+        let event: DeviceSessionEvent = switch screen {
+        case let .screenshot(metadata): .screenshot(metadata)
+        case let .videoFrame(metadata): .videoFrame(metadata)
+        }
+        // The state ignores a frame from any connection but the current one.
+        open?.state.apply(SessionUpdate(generation: screen.generation, event: event))
+    }
+
     private func apply(_ update: SessionUpdate, from id: DeviceSessionID) async {
         guard open?.session.id == id else {
             return
@@ -155,6 +176,7 @@ public actor AgentDeviceSession {
         if let current = open, current.session.id == id {
             open = nil
             current.observer.cancel()
+            current.frameObserver.cancel()
             closing = Task { [previous = closing] in
                 await previous?.value
                 // Best effort: an ended transport refuses the barrier, and
