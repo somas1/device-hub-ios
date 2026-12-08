@@ -617,7 +617,7 @@ struct AgentDaemonTests {
     }
 }
 
-private final class Clock: @unchecked Sendable {
+final class Clock: @unchecked Sendable {
     private let lock = NSLock()
     private var time = Date(timeIntervalSince1970: 9000)
 

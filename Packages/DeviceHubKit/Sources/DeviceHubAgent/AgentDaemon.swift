@@ -12,6 +12,10 @@ import Foundation
 /// has found. The daemon starts that browse with the first `devices` or
 /// `connect` request, never before, and keeps it until `stop()`.
 public actor AgentDaemon {
+    public static let defaultMaxActionsPerSecond = 10
+    package static let actionRateRange = 1 ... 100
+
+    private let maxActionsPerSecond: Int
     private let client: DeviceHubClient
     private let discoveryWait: Duration
     private let now: @Sendable () -> Date
@@ -47,9 +51,11 @@ public actor AgentDaemon {
         },
         canSend: @escaping @Sendable (DeviceKey, KeyModifiers) -> Bool = { _, _ in false },
         allowsDevice: @escaping @Sendable (DeviceID) -> Bool = { _ in false },
+        maxActionsPerSecond: Int = AgentDaemon.defaultMaxActionsPerSecond,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.client = client
+        self.maxActionsPerSecond = maxActionsPerSecond
         self.discoveryWait = discoveryWait
         self.now = now
         self.saveImage = saveImage
@@ -246,7 +252,7 @@ public actor AgentDaemon {
             return .done
         case .tap:
             try await session(for: device)
-                .tap(pixel(request, .x, .y))
+                .sendTap(pixel(request, .x, .y), rateLimit: maxActionsPerSecond)
             return .done
         case .swipe, .drag:
             // A drag holds before it moves; a swipe does not.
@@ -255,7 +261,8 @@ public actor AgentDaemon {
                 from: pixel(request, .x1, .y1),
                 to: pixel(request, .x2, .y2),
                 duration: .milliseconds(request.numbers[.durationMs] ?? (isDrag ? 600 : 300)),
-                hold: .milliseconds(isDrag ? request.numbers[.holdMs] ?? 500 : 0)
+                hold: .milliseconds(isDrag ? request.numbers[.holdMs] ?? 500 : 0),
+                rateLimit: maxActionsPerSecond
             )
             return .done
         case .type, .key:
@@ -268,7 +275,7 @@ public actor AgentDaemon {
             guard let button = request.button else {
                 throw AgentError(.badRequest)
             }
-            try await session(for: device).send(.buttonTap(button))
+            try await session(for: device).send(.buttonTap(button), rateLimit: maxActionsPerSecond)
             return .done
         case .screenshot:
             let session = try session(for: device)
@@ -292,12 +299,12 @@ public actor AgentDaemon {
             guard keys.allSatisfy({ canSend($0, []) }) else {
                 throw AgentError(.untypableText)
             }
-            try await session.type(keys)
+            try await session.type(keys, rateLimit: maxActionsPerSecond)
         case let .key(key, modifiers):
             guard canSend(key, modifiers) else {
                 throw AgentError(.untypableText)
             }
-            try await session.send(.keyTap(key, modifiers: modifiers))
+            try await session.send(.keyTap(key, modifiers: modifiers), rateLimit: maxActionsPerSecond)
         }
     }
 

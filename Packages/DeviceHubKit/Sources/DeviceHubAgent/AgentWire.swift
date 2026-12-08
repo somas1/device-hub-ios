@@ -9,6 +9,7 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
     case badRequest = "bad_request"
     case unsupportedVersion = "unsupported_version"
     case unknownVerb = "unknown_verb"
+    case rateLimited = "rate_limited"
     case notAllowed = "not_allowed"
     case notConnected = "not_connected"
     case notReady = "not_ready"
@@ -38,6 +39,8 @@ public enum AgentErrorCode: String, CaseIterable, Sendable {
             "The request uses a protocol version this controller does not support."
         case .unknownVerb:
             "The request names a verb this controller does not have."
+        case .rateLimited:
+            "The device has reached its input rate limit."
         case .notAllowed:
             "The device is outside the controller's allowlist."
         case .notConnected:

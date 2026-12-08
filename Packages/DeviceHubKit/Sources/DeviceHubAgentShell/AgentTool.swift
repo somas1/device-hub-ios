@@ -5,7 +5,7 @@ import Foundation
 
 /// What one `dh-agent` command line asks for.
 private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, CustomStringConvertible {
-    case serve(idleSeconds: Int)
+    case serve(idleSeconds: Int, maxActionsPerSecond: Int)
     case pair
     case editAllowlist(String, allow: Bool)
     case mcp
@@ -43,10 +43,14 @@ private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, Cust
 
         if name == "serve" {
             let idle = options.removeValue(forKey: "idle-seconds") ?? "900"
-            guard options.isEmpty, let seconds = Int(idle), seconds > 0 else {
+            let maximum = options.removeValue(forKey: "max-actions-per-second") ?? String(AgentDaemon.defaultMaxActionsPerSecond)
+            guard
+                options.isEmpty, let seconds = Int(idle), seconds > 0,
+                let rate = Int(maximum), AgentDaemon.actionRateRange.contains(rate)
+            else {
                 throw AgentError(.badRequest)
             }
-            self = .serve(idleSeconds: seconds)
+            self = .serve(idleSeconds: seconds, maxActionsPerSecond: rate)
             return
         }
         if name == "pair" || name == "mcp" {
@@ -161,9 +165,10 @@ public enum AgentTool {
     ) async -> Result {
         do {
             switch try AgentCommand(arguments: arguments) {
-            case let .serve(idleSeconds):
+            case let .serve(idleSeconds, maxActionsPerSecond):
                 try await serve(
                     idleSeconds: idleSeconds,
+                    maxActionsPerSecond: maxActionsPerSecond,
                     location: location,
                     client: client,
                     stop: stop
@@ -256,6 +261,7 @@ public enum AgentTool {
 
     private static func serve(
         idleSeconds: Int,
+        maxActionsPerSecond: Int,
         location: AgentSocketLocation,
         client: @escaping @Sendable () async throws -> DeviceHubClient,
         stop: AsyncStream<Void>
@@ -269,7 +275,8 @@ public enum AgentTool {
             client: deviceHub,
             saveImage: images.save,
             canSend: AgentKeyboardAdapter.canSend,
-            allowsDevice: AgentAllowlist(location: location).allows
+            allowsDevice: AgentAllowlist(location: location).allows,
+            maxActionsPerSecond: maxActionsPerSecond
         )
         let server = try AgentSocketServer(location: location) {
             await daemon.reply(to: $0).line

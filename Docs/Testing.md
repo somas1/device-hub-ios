@@ -87,6 +87,10 @@ local edits, malformed IDs and files, file permissions, and daemon reads
 in temporary directories. Pairing tests check that pairing leaves the
 allowlist untouched.
 
+Rate limit tests advance a fake clock through the exact one-second boundary.
+They check all six input verbs, independent device budgets, rejected requests,
+reconnects, and release at the limit. CLI tests check the configuration bounds.
+
 `AgentMCPServerTests` feed JSON lines directly into the MCP translator
 with injected daemon and file operations. They cover version negotiation,
 tool schemas and daemon requests, fixed errors, and screenshot image and

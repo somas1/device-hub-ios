@@ -161,7 +161,7 @@ struct AgentKeyboardTests {
         try await sessionHarness.waitForStatus(\.inputEnabled)
 
         let typing = Task {
-            try await sessionHarness.session.type([.character("a"), .character("b")])
+            try await sessionHarness.session.type([.character("a"), .character("b")], rateLimit: nil)
         }
         defer { resume.continuation.finish() }
         for _ in 0 ..< 2000 {

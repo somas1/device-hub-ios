@@ -29,6 +29,8 @@ public actor AgentDeviceSession {
     private let sleep: @Sendable (Duration) async -> Void
 
     private var closing: Task<Void, Never>?
+    // The daemon keeps this actor for the device across reconnects.
+    private var acceptedActions: [Date] = []
     private var isStarting = false
     private var open: Open?
     /// Geometry only. Retain it across connections so old coordinates are stale.
@@ -124,15 +126,25 @@ public actor AgentDeviceSession {
 
     /// Sends one input command, or refuses it. Never waits for readiness.
     public func send(_ command: DeviceCommand) async throws {
-        try await Self.send(command, to: inputSession(for: command))
+        try await send(command, rateLimit: nil)
+    }
+
+    func send(_ command: DeviceCommand, rateLimit: Int?) async throws {
+        let session = try inputSession(for: command)
+        try admitInput(rateLimit: rateLimit)
+        try await Self.send(command, to: session)
     }
 
     /// Sends prevalidated keys on the current connection. A tap may have
     /// reached the target even if its send failed.
-    func type(_ keys: [DeviceKey]) async throws {
-        let session = try inputSession(for: Self.probe)
+    func type(_ keys: [DeviceKey], rateLimit: Int?) async throws {
+        guard let first = keys.first else { throw AgentError(.badRequest) }
+        let command = DeviceCommand.keyTap(first, modifiers: [])
+        let session = try inputSession(for: command)
+        try admitInput(rateLimit: rateLimit)
         do {
-            for key in keys {
+            try await Self.send(command, to: session)
+            for key in keys.dropFirst() {
                 guard open?.session.id == session.id else {
                     throw AgentError(.notConnected)
                 }
@@ -142,6 +154,18 @@ public actor AgentDeviceSession {
             await releaseAfterFailedInput(on: session.id)
             throw error
         }
+    }
+
+    /// The daemon calls this once per request, after all checks and before
+    /// the first send. The session's lower-level commands have no request budget.
+    private func admitInput(rateLimit: Int?) throws {
+        guard let rateLimit else { return }
+        let time = now()
+        acceptedActions.removeAll { time.timeIntervalSince($0) >= 1 }
+        guard AgentDaemon.actionRateRange.contains(rateLimit), acceptedActions.count < rateLimit else {
+            throw AgentError(.rateLimited)
+        }
+        acceptedActions.append(time)
     }
 
     private func inputSession(for command: DeviceCommand) throws -> DeviceSession {
@@ -206,7 +230,11 @@ public actor AgentDeviceSession {
 
     /// Touches down and up at one pixel of the last screenshot.
     public func tap(_ pixel: AgentPixel) async throws {
-        try await send(.tap(currentBasis().target(pixel)))
+        try await sendTap(pixel, rateLimit: nil)
+    }
+
+    func sendTap(_ pixel: AgentPixel, rateLimit: Int?) async throws {
+        try await send(.tap(currentBasis().target(pixel)), rateLimit: rateLimit)
     }
 
     /// Touches down at `start`, waits for `hold`, moves along a straight
@@ -221,6 +249,16 @@ public actor AgentDeviceSession {
         duration: Duration,
         hold: Duration
     ) async throws {
+        try await drag(from: start, to: end, duration: duration, hold: hold, rateLimit: nil)
+    }
+
+    func drag(
+        from start: AgentPixel,
+        to end: AgentPixel,
+        duration: Duration,
+        hold: Duration,
+        rateLimit: Int?
+    ) async throws {
         let basis = try currentBasis()
         let first = try basis.target(start)
         let last = try basis.target(end)
@@ -229,6 +267,7 @@ public actor AgentDeviceSession {
         let began = DeviceCommand.touch(TouchCommand(contactID: 0, point: first, phase: .began))
         try Task.checkCancellation()
         let session = try inputSession(for: began)
+        try admitInput(rateLimit: rateLimit)
 
         do {
             try await Self.send(began, to: session)

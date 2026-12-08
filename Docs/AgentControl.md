@@ -1,7 +1,7 @@
 # Agent control
 
 **In progress.** The Mac controller includes explicit pairing, a daemon,
-an MCP adapter, and a device allowlist.
+an MCP adapter, a device allowlist, and a per-device input rate limit.
 The `devices`, `connect`, `disconnect`, `status`, `release`, `screenshot`,
 `tap`, `swipe`, `drag`, `type`, `key`, and `button` commands reach the daemon
 over its socket. A tap, a swipe, `type`, and `key` have each been run once on
@@ -136,7 +136,7 @@ The `mcp` command streams [MCP replies](#mcp-tools) until stdin closes.
 
 | Command | Effect |
 | --- | --- |
-| `dh-agent serve [--idle-seconds N]` | Run the daemon in the foreground until signalled or idle. The default idle timeout is 900 seconds. |
+| `dh-agent serve [--idle-seconds N] [--max-actions-per-second N]` | Run the daemon in the foreground until signalled or idle. The default idle timeout is 900 seconds. The input limit defaults to 10 and accepts 1 to 100. |
 | `dh-agent connect --device ID` | Open the session for one paired device. Waits up to 10 seconds for the network to show the device, then until the session is open or has failed. |
 | `dh-agent disconnect [--device ID]` | Release input, then close the device's session. |
 | `dh-agent devices` | List paired devices and whether the network shows each one now. Each entry also reports whether the device is allowed. |
@@ -224,6 +224,7 @@ A failure reply names one code from a fixed list. The codes so far:
 | `unknown_verb` | The verb is not one the controller has. |
 | `not_allowed` | The device is outside the allowlist. |
 | `not_connected` | No session is open for the device. |
+| `rate_limited` | The device has reached its input rate limit. The request is refused immediately. |
 | `not_ready` | A session is open, but input is not enabled yet. Nothing is queued. |
 | `already_connected` | A session for the device is already open or opening. |
 | `connection_failed` | The session could not be opened. |
@@ -464,7 +465,14 @@ The controller sends real input to a real device. It fails closed.
   `allow` and `deny` edit the file, so socket and MCP clients cannot grant
   permission through the daemon. The commands work while the daemon runs
   and while it is stopped.
-- **Rate limit.** Actions per device are limited per second.
+- **Rate limit.** Each device allows up to 10 accepted input requests in a
+  rolling one-second window by default. `--max-actions-per-second` sets a
+  limit of 1 to 100. The daemon checks the limit for `tap`, `swipe`,
+  `drag`, `type`, `key`, and `button` after validation and readiness,
+  just before the first send. A request refused before sending uses no
+  budget. The send attempt still counts if the transport reports a failure. Session
+  management, `devices`, `status`, `screenshot`, and `release` are outside
+  the limit.
 - **Action log.** The log records the time, the verb, and coordinates. It
   never records typed text, key names, screenshots, or screen contents.
 - **Local trust boundary.** Any process running as the same user can use the
@@ -505,7 +513,8 @@ explicit approval each time.
 5. The verbs: `screenshot`, then touch, keyboard, and button with `release`.
 6. `dh-agent mcp`, with setup instructions for Claude Code and Codex.
 7. The device allowlist.
-8. The input rate limit and action log.
+8. The per-device input rate limit.
+9. The action log.
 
 Each step is one reviewable pull request with its tests and documentation.
 
