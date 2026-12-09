@@ -238,7 +238,7 @@ A failure reply names one code from a fixed list. The codes so far:
 | `socket_unavailable` | The socket directory is unsafe, or its path is too long. |
 | `pairing_failed` | The pairing attempt ended without a paired device, or was stopped. |
 | `transport_unavailable` | `serve` or `pair` could not build the transport, so it did not start. |
-| `store_unavailable` | The stored pairings or local allowlist could not be accessed. |
+| `store_unavailable` | The stored pairings or local allowlist could not be accessed, or the first pairing-store read timed out or is still pending (`store_timeout`). |
 | `no_frame` | A session is open, but no picture of the screen has arrived on this connection yet. |
 | `screenshot_failed` | The image could not be encoded or written. |
 | `no_screenshot` | The daemon has yet to return a screenshot for the device. |
@@ -399,8 +399,7 @@ the controller does not change an existing pairing with the app.
 
 The Keychain item is a generic password with service
 `DeviceHub.AgentControl.PairingVault`. Like the app's, it is not synchronized
-and belongs to no access group. Nothing reads or writes it until `pair` or
-`connect` runs.
+and belongs to no access group. `pair`, `devices`, and `connect` can open it.
 
 The store's Keychain code is the app's, unchanged. Its add, read, update,
 and delete requests were checked once by hand from a command-line program on
@@ -409,12 +408,18 @@ macOS, with made-up data, and all succeeded.
 The Keychain remembers which program stored an item. A copy of `dh-agent`
 at another path is a different program to the Keychain, so macOS asks the
 person at the Mac for permission the first time that copy reads the pairing
-record. This was seen once by hand: the daemon waited inside the read, and
-every request queued behind it, until the prompt was answered. Choosing
-Always Allow lets that copy read without asking again. A replaced copy may
-be asked again. Rebuilds at the original build path were not asked in the
-runs made so far. Nobody can answer the prompt over SSH or from an agent, so
-make the first `connect` with a new copy while sitting at the Mac.
+record. The daemon waits up to 15 seconds for the first pairing-store read in
+a request. If the store still hasn't answered, the request fails with
+`store_unavailable` and reason `store_timeout`. The daemon keeps serving, and
+requests that need that read fail immediately until it finishes. Choose Always
+Allow on the Mac's screen and try again. A replaced copy may be asked again.
+Nobody can answer the prompt over SSH or from an agent.
+
+Only the first store read for a request has this limit. The daemon waits for
+it before starting discovery or opening a session. `devices` can also use a
+recent discovery result without reading the store. A prompt during a later
+store operation can still make the request wait, for example if you choose
+Allow once.
 
 `dh-agent pair` is always an explicit command run by a person. The
 controller never starts pairing on its own, and an authentication failure
@@ -562,9 +567,7 @@ Each step is one reviewable pull request with its tests and documentation.
 
 - Does a target accept the app and the controller at the same time, and if
   not, which session loses?
-- Should a Keychain read that waits on a permission prompt time out with a
-  clear error, so one unanswered prompt cannot hold up every request? See
-  "Pairing" for what happens today.
+- Should later Keychain operations also time out if they raise a permission prompt?
 - Can the controller tell that the target is locked, so input can be refused
   then unless explicitly allowed?
 - How fast and how reliable is typing long text, and how do other keyboard

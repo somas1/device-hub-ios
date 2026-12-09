@@ -35,6 +35,8 @@ actor FakeDevices {
     let commands = SessionLog()
     private var connectFailure = false
     private var storeFailure = false
+    private(set) var storeHeld = false
+    private var storeReaders: [CheckedContinuation<Void, Never>] = []
     private var watchers: [AsyncStream<[DeviceSummary]>.Continuation] = []
     /// What the next availability snapshots say; `nil` sends none.
     private var reachable: Set<String>? = ["a", "b"]
@@ -92,8 +94,21 @@ actor FakeDevices {
         watchers = []
     }
 
-    func pairedDevices() throws -> [DeviceSummary] {
+    func holdStore() {
+        storeHeld = true
+    }
+
+    func releaseStore() {
+        storeHeld = false
+        storeReaders.forEach { $0.resume() }
+        storeReaders.removeAll()
+    }
+
+    func pairedDevices() async throws -> [DeviceSummary] {
         entries.append("read store")
+        if storeHeld {
+            await withCheckedContinuation { storeReaders.append($0) }
+        }
         if storeFailure {
             throw DeviceHubError.corruptPairingRecord
         }
@@ -180,6 +195,7 @@ struct AgentDaemonTests {
 
     func makeDaemon(
         discoveryWait: Duration = .seconds(5),
+        storeWait: Duration = .seconds(15),
         canSend: @escaping @Sendable (DeviceKey, KeyModifiers) -> Bool = { _, _ in true },
         recordAction: @escaping @Sendable (AgentAction) throws -> Void = { _ in },
         now: @escaping @Sendable () -> Date = { Date() }
@@ -187,6 +203,7 @@ struct AgentDaemonTests {
         AgentDaemon(
             client: makeClient(),
             discoveryWait: discoveryWait,
+            storeWait: storeWait,
             saveImage: { [saved] in try saved.save($0, $1) },
             canSend: canSend,
             allowsDevice: { _ in true },

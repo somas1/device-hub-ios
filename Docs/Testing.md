@@ -63,6 +63,13 @@ The rest of the tool's behaviour is tested in the package
 `mise run test:swift`); the socket tests use a fresh directory under the
 temporary directory.
 
+Pairing-store timeout tests hold a synthetic roster read open. They check
+that `devices` and `connect` time out before discovery or a session starts,
+later requests fail fast while the read is pending, and `status` still
+answers. They also check a retry after the read finishes. Socket tests cover
+both a stop signal and idle shutdown while the read is still pending. All of
+these tests use a fake store.
+
 The controller's test transports deliver decoded frames on a session's frame
 stream, as the real transport does, never as session events. Screenshot tests
 use small synthetic images made in the test: one red corner on a blue field

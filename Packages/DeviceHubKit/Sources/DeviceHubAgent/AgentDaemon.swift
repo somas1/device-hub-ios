@@ -20,6 +20,7 @@ public actor AgentDaemon {
     private let recordAction: @Sendable (AgentAction) throws -> Void
     private let client: DeviceHubClient
     private let discoveryWait: Duration
+    private let storeWait: Duration
     private let now: @Sendable () -> Date
     private let saveImage: @Sendable (DeviceID, Data) throws -> String
     private let allowsDevice: @Sendable (DeviceID) -> Bool
@@ -29,6 +30,9 @@ public actor AgentDaemon {
     /// The newest availability snapshot: every paired device, and whether
     /// the network shows it. `nil` until the browse first reports.
     private var seen: [DeviceSummary]?
+    /// The Keychain read can outlive the request waiting for it.
+    private var storeReadPending = false
+    private var storeWaiter: CheckedContinuation<[DeviceSummary], any Error>?
 
     private var isStopped = false
     /// Set as soon as `stop()` is called, before its turn in the queue.
@@ -40,7 +44,8 @@ public actor AgentDaemon {
     private var tail: Task<Void, Never>?
 
     /// `discoveryWait` is how long `connect` waits for the network to show
-    /// a paired device before it gives up. `saveImage` writes one device's
+    /// a paired device before it gives up. `storeWait` bounds the daemon's
+    /// first pairing roster read. `saveImage` writes one device's
     /// screenshot and returns its path; without one, screenshots fail.
     /// `canSend` checks whether the transport can translate a key and its
     /// modifiers. Without it, keyboard requests fail closed.
@@ -51,6 +56,7 @@ public actor AgentDaemon {
     public init(
         client: DeviceHubClient,
         discoveryWait: Duration = .seconds(10),
+        storeWait: Duration = .seconds(15),
         saveImage: @escaping @Sendable (DeviceID, Data) throws -> String = { _, _ in
             throw AgentError(.screenshotFailed)
         },
@@ -68,6 +74,7 @@ public actor AgentDaemon {
         self.logCoordinates = logCoordinates
         self.recordAction = recordAction
         self.discoveryWait = discoveryWait
+        self.storeWait = storeWait
         self.now = now
         self.saveImage = saveImage
         self.canSend = canSend
@@ -97,9 +104,9 @@ public actor AgentDaemon {
     /// Releases input and disconnects every session, after any request that
     /// is already running. Later requests are refused.
     public func stop() async {
-        // A connect that is still waiting for its device gives up now, so
-        // shutdown is not held up by it.
+        // End waits for the roster or for a device before joining the queue.
         isStopping = true
+        finishStoreWait(.failure(AgentError(.daemonUnavailable)))
         _ = await enqueue {
             await self.stopSessions()
             return .done
@@ -140,11 +147,55 @@ public actor AgentDaemon {
     }
 
     private func pairedDevices() async throws -> [DeviceSummary] {
-        do {
-            return try await client.pairedDevices()
-        } catch {
-            throw AgentError(.storeUnavailable, reason: error as? DeviceHubError)
+        guard !isStopping else {
+            throw AgentError(.daemonUnavailable)
         }
+        guard !storeReadPending else {
+            throw AgentError.storeTimeout
+        }
+
+        storeReadPending = true
+        let deadline = ContinuousClock.now + storeWait
+        let timer = Task {
+            do {
+                try await ContinuousClock().sleep(until: deadline)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            finishStoreWait(.failure(AgentError.storeTimeout))
+        }
+        defer { timer.cancel() }
+
+        let roster = try await withCheckedThrowingContinuation { waiter in
+            storeWaiter = waiter
+            // The request can time out or stop while the store still owns
+            // its read. Only completion makes another read eligible.
+            Task { [weak self, read = client.pairedDevices] in
+                let result: Result<[DeviceSummary], any Error>
+                do {
+                    result = try await .success(read())
+                } catch {
+                    result = .failure(AgentError(.storeUnavailable, reason: error as? DeviceHubError))
+                }
+                await self?.storeReadFinished(result)
+            }
+        }
+        guard !isStopping else {
+            throw AgentError(.daemonUnavailable)
+        }
+        return roster
+    }
+
+    private func storeReadFinished(_ result: Result<[DeviceSummary], any Error>) {
+        storeReadPending = false
+        finishStoreWait(result)
+    }
+
+    private func finishStoreWait(_ result: Result<[DeviceSummary], any Error>) {
+        let waiter = storeWaiter
+        storeWaiter = nil
+        waiter?.resume(with: result)
     }
 
     /// Returns once the browse shows a paired device as reachable.
@@ -199,12 +250,12 @@ public actor AgentDaemon {
             guard request.device == nil else {
                 throw AgentError(.badRequest)
             }
-            startBrowse()
             let devices: [DeviceSummary] = if let seen {
                 seen
             } else {
                 try await pairedDevices()
             }
+            startBrowse()
             let allowed = devices.map(\.id).filter(allowsDevice)
             return .devices(devices, allowed: Set(allowed))
         }
@@ -246,7 +297,6 @@ public actor AgentDaemon {
             guard await session.status().phase == .disconnected else {
                 throw AgentError(.alreadyConnected)
             }
-            startBrowse()
             try await waitUntilReachable(device)
             // A local edit could revoke permission during the discovery wait.
             guard allowsDevice(device) else {
