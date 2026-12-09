@@ -107,6 +107,12 @@ directory. Later builds replace that file, so copy it to a folder of your
 own, such as `~/.local/bin`, and use the copy's absolute path in your
 client's setup.
 
+To update the copy after a rebuild, copy the new build to a new name in
+that folder and then rename it over the old one, for example
+`cp dh-agent ~/.local/bin/dh-agent.new && mv ~/.local/bin/dh-agent.new ~/.local/bin/dh-agent`.
+Copying straight over the old file can make macOS stop the tool the moment
+it starts, with no output.
+
 The first time a new copy connects to a paired device, macOS may show a
 Keychain permission prompt on the Mac's screen. If the first read waits
 more than 15 seconds, the request fails with a message about the prompt.
