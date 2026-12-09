@@ -218,4 +218,66 @@ struct AgentRequestTests {
                 == [.x1: 1, .y1: 2, .x2: 3, .y2: 4, .durationMs: 0, .holdMs: 10000]
         )
     }
+
+    @Test(arguments: [
+        #"{"v":1,"verb":"type","text":"7 🧪"}"#,
+        #"{"v":1,"verb":"key","key":"escape","mods":["cmd","shift"]}"#,
+        #"{"v":1,"verb":"key","key":"left","mods":[]}"#
+    ])
+    func keyboardRequestsDecodeWithoutExposingTheirPayload(line: String) throws {
+        let request = try AgentRequest(line: Data(line.utf8))
+        let object = try #require(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        let payload = try #require((object["text"] ?? object["key"]) as? String)
+        // Typing is stored as individual keys, so look for a character that
+        // would leak even if the whole string never appeared in one place.
+        let marker = request.verb == .type ? "🧪" : payload
+        var reflected = ""
+        dump(request, to: &reflected)
+
+        #expect(request.verb.rawValue == object["verb"] as? String)
+        #expect(!String(describing: request).contains(marker))
+        #expect(!String(reflecting: request).contains(marker))
+        #expect(!reflected.contains(marker))
+    }
+
+    @Test(arguments: [
+        #"{"v":1,"verb":"type"}"#,
+        #"{"v":1,"verb":"type","text":""}"#,
+        #"{"v":1,"verb":"type","text":null}"#,
+        #"{"v":1,"verb":"type","text":7}"#,
+        #"{"v":1,"verb":"type","text":"a","key":null}"#,
+        #"{"v":1,"verb":"type","text":"a","mods":[]}"#,
+        #"{"v":1,"verb":"type","text":"a","x":1}"#,
+        #"{"v":1,"verb":"key"}"#,
+        #"{"v":1,"verb":"key","key":""}"#,
+        #"{"v":1,"verb":"key","key":4}"#,
+        #"{"v":1,"verb":"key","key":"synthetic_unknown_key"}"#,
+        #"{"v":1,"verb":"key","key":"tab","mods":["synthetic_unknown_modifier"]}"#,
+        #"{"v":1,"verb":"key","key":"tab","mods":"cmd,shift"}"#,
+        #"{"v":1,"verb":"key","key":"tab","mods":[7]}"#,
+        #"{"v":1,"verb":"key","key":"tab","mods":null}"#,
+        #"{"v":1,"verb":"key","key":"tab","text":"a"}"#,
+        #"{"v":1,"verb":"key","key":"tab","max_width":5}"#,
+        #"{"v":1,"verb":"status","text":null}"#,
+        #"{"v":1,"verb":"tap","x":1,"y":2,"key":"tab"}"#,
+        #"{"v":1,"verb":"release","mods":[]}"#
+    ])
+    func keyboardRequestsRejectMalformedOrUnexpectedFields(line: String) {
+        #expect(throws: AgentError(.badRequest)) {
+            try AgentRequest(line: Data(line.utf8))
+        }
+    }
+
+    @Test
+    func typingIsLimitedToTwoThousandCharacters() throws {
+        func request(_ count: Int) throws -> AgentRequest {
+            let text = String(repeating: "a", count: count)
+            return try AgentRequest(line: Data(#"{"v":1,"verb":"type","text":"\#(text)"}"#.utf8))
+        }
+
+        #expect(try request(2000).verb.rawValue == "type")
+        #expect(throws: AgentError(.badRequest)) {
+            try request(2001)
+        }
+    }
 }

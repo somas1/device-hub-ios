@@ -68,6 +68,11 @@ Gesture timing tests replace the pauses with a recorder, so the tests run
 without waiting for a hold or movement. Geometry tests cover all four
 orientations against the app's own coordinate mapper.
 
+Keyboard tests use synthetic text and fake sessions to check strict request
+and CLI parsing, redaction, whole-string validation before sending, one tap
+per character, readiness, and release after an interrupted send. Shell tests
+exercise the adapter against the same US-layout map the native encoder uses.
+
 Run `mise run setup` in a new checkout or worktree before this task. If
 Xcode plans a build while `Rust/Artifacts/DeviceHubFFI.xcframework` is
 missing, it can keep reporting the framework as missing after it is built.

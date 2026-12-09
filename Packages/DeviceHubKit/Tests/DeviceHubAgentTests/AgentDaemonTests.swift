@@ -32,6 +32,7 @@ final class SavedImages: @unchecked Sendable {
 /// Fake transport for several devices: records what was asked, in order.
 actor FakeDevices {
     private(set) var entries: [String] = []
+    let commands = SessionLog()
     private var connectFailure = false
     private var storeFailure = false
     private var watchers: [AsyncStream<[DeviceSummary]>.Continuation] = []
@@ -164,6 +165,7 @@ actor FakeDevices {
             command: { [self] command in
                 let name = command == .releaseAllInput ? "release" : "input"
                 await record("\(name) \(deviceID.rawValue)")
+                try await commands.record(.command(command))
             },
             disconnect: { [self] in
                 await record("disconnect \(deviceID.rawValue)")
@@ -178,8 +180,19 @@ struct AgentDaemonTests {
 
     func makeDaemon(
         discoveryWait: Duration = .seconds(5),
+        canSend: @escaping @Sendable (DeviceKey, KeyModifiers) -> Bool = { _, _ in true },
         now: @escaping @Sendable () -> Date = { Date() }
     ) -> AgentDaemon {
+        AgentDaemon(
+            client: makeClient(),
+            discoveryWait: discoveryWait,
+            saveImage: { [saved] in try saved.save($0, $1) },
+            canSend: canSend,
+            now: now
+        )
+    }
+
+    func makeClient() -> DeviceHubClient {
         var client = DeviceHubClient()
         client.connect = { [devices] in try await devices.connect($0) }
         client.pairedDevices = { [devices] in try await devices.pairedDevices() }
@@ -193,12 +206,7 @@ struct AgentDaemonTests {
             Task { await devices.watch(watcher) }
             return stream
         }
-        return AgentDaemon(
-            client: client,
-            discoveryWait: discoveryWait,
-            saveImage: { [saved] in try saved.save($0, $1) },
-            now: now
-        )
+        return client
     }
 
     /// What the transport was asked, without the store reads and the browse.

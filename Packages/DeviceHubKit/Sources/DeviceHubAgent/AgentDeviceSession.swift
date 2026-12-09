@@ -123,6 +123,23 @@ public actor AgentDeviceSession {
         try await Self.send(command, to: inputSession(for: command))
     }
 
+    /// Sends prevalidated keys on the current connection. A tap may have
+    /// reached the target even if its send failed.
+    func type(_ keys: [DeviceKey]) async throws {
+        let session = try inputSession(for: Self.probe)
+        do {
+            for key in keys {
+                guard open?.session.id == session.id else {
+                    throw AgentError(.notConnected)
+                }
+                try await send(.keyTap(key, modifiers: []))
+            }
+        } catch {
+            await releaseAfterFailedInput(on: session.id)
+            throw error
+        }
+    }
+
     private func inputSession(for command: DeviceCommand) throws -> DeviceSession {
         guard let open else {
             throw AgentError(.notConnected)
@@ -228,12 +245,16 @@ public actor AgentDeviceSession {
             try await continueGesture(at: last, phase: .ended, basis: basis)
         } catch {
             // Even a failed touch-down may have reached the target.
-            if open?.session.id == session.id {
-                try? await release()
-            } else {
-                await closing?.value
-            }
+            await releaseAfterFailedInput(on: session.id)
             throw error
+        }
+    }
+
+    private func releaseAfterFailedInput(on id: DeviceSessionID) async {
+        if open?.session.id == id {
+            try? await release()
+        } else {
+            await closing?.value
         }
     }
 

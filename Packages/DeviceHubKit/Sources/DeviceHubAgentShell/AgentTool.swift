@@ -4,7 +4,7 @@ import DeviceHubCore
 import Foundation
 
 /// What one `dh-agent` command line asks for.
-private enum AgentCommand {
+private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, CustomStringConvertible {
     case serve(idleSeconds: Int)
     case pair
     /// One request line for the daemon.
@@ -15,15 +15,9 @@ private enum AgentCommand {
         guard let name = rest.popFirst() else {
             throw AgentError(.badRequest)
         }
-        // Plain numbers come first: the points a touch verb is given.
-        var points: [Int] = []
-        while let next = rest.first, !next.hasPrefix("--") {
-            guard let number = Int(next) else {
-                throw AgentError(.badRequest)
-            }
-            points.append(number)
-            rest.removeFirst()
-        }
+        let positional = rest.prefix { !$0.hasPrefix("--") }
+        rest = rest.dropFirst(positional.count)
+        var request = try Self.positionalFields(positional, for: name)
         var options: [String: String] = [:]
         while let flag = rest.popFirst() {
             guard
@@ -33,15 +27,6 @@ private enum AgentCommand {
             else {
                 throw AgentError(.badRequest)
             }
-        }
-
-        let pointNames: [String] = switch name {
-        case "tap": ["x", "y"]
-        case "swipe", "drag": ["x1", "y1", "x2", "y2"]
-        default: []
-        }
-        guard points.count == pointNames.count else {
-            throw AgentError(.badRequest)
         }
 
         if name == "serve" {
@@ -62,10 +47,11 @@ private enum AgentCommand {
         guard AgentVerb(rawValue: name) != nil else {
             throw AgentError(.unknownVerb)
         }
-        var request: [String: Any] = ["v": AgentRequest.version, "verb": name]
+        request["v"] = AgentRequest.version
+        request["verb"] = name
         request["device"] = options.removeValue(forKey: "device")
-        for (name, value) in zip(pointNames, points) {
-            request[name] = value
+        if name == "key", let modifiers = options.removeValue(forKey: "mods") {
+            request["mods"] = modifiers.components(separatedBy: ",")
         }
         // The daemon decides which verbs may carry which number.
         for (option, field) in [
@@ -82,6 +68,48 @@ private enum AgentCommand {
             throw AgentError(.badRequest)
         }
         self = try .request(JSONSerialization.data(withJSONObject: request))
+    }
+
+    private static func positionalFields(
+        _ values: ArraySlice<String>,
+        for name: String
+    ) throws -> [String: Any] {
+        if name == "type" || name == "key" {
+            guard let value = values.first, values.count == 1 else {
+                throw AgentError(.badRequest)
+            }
+            return [name == "type" ? "text" : "key": value]
+        }
+
+        let pointNames: [String] = switch name {
+        case "tap": ["x", "y"]
+        case "swipe", "drag": ["x1", "y1", "x2", "y2"]
+        default: []
+        }
+        guard values.count == pointNames.count else {
+            throw AgentError(.badRequest)
+        }
+        var fields: [String: Any] = [:]
+        for (field, value) in zip(pointNames, values) {
+            guard let number = Int(value) else {
+                throw AgentError(.badRequest)
+            }
+            fields[field] = number
+        }
+        return fields
+    }
+
+    /// Encoded request lines can contain keyboard input.
+    var description: String {
+        "AgentCommand(<redacted>)"
+    }
+
+    var debugDescription: String {
+        description
+    }
+
+    var customMirror: Mirror {
+        Mirror(self, children: ["command": "<redacted>"], displayStyle: .enum)
     }
 }
 
@@ -198,7 +226,11 @@ public enum AgentTool {
             throw AgentError(.transportUnavailable)
         }
         let images = AgentImageStore(location: location)
-        let daemon = AgentDaemon(client: deviceHub, saveImage: images.save)
+        let daemon = AgentDaemon(
+            client: deviceHub,
+            saveImage: images.save,
+            canSend: AgentKeyboardAdapter.canSend
+        )
         let server = try AgentSocketServer(location: location) {
             await daemon.reply(to: $0).line
         }
