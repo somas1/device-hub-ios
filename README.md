@@ -107,6 +107,10 @@ directory. Later builds replace that file, so copy it to a folder of your
 own, such as `~/.local/bin`, and use the copy's absolute path in your
 client's setup.
 
+The first time a new copy connects to a paired device, macOS shows a
+Keychain permission prompt on the Mac's screen, and the daemon waits until
+you answer it. Choose Always Allow so that copy is not asked again.
+
 For Claude Code, run
 
 ```sh

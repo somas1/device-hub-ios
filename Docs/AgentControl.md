@@ -406,6 +406,16 @@ The store's Keychain code is the app's, unchanged. Its add, read, update,
 and delete requests were checked once by hand from a command-line program on
 macOS, with made-up data, and all succeeded.
 
+The Keychain remembers which program stored an item. A copy of `dh-agent`
+at another path is a different program to the Keychain, so macOS asks the
+person at the Mac for permission the first time that copy reads the pairing
+record. This was seen once by hand: the daemon waited inside the read, and
+every request queued behind it, until the prompt was answered. Choosing
+Always Allow lets that copy read without asking again. A replaced copy may
+be asked again. Rebuilds at the original build path were not asked in the
+runs made so far. Nobody can answer the prompt over SSH or from an agent, so
+make the first `connect` with a new copy while sitting at the Mac.
+
 `dh-agent pair` is always an explicit command run by a person. The
 controller never starts pairing on its own, and an authentication failure
 never falls back into pairing. These are the app's existing rules.
@@ -552,10 +562,9 @@ Each step is one reviewable pull request with its tests and documentation.
 
 - Does a target accept the app and the controller at the same time, and if
   not, which session loses?
-- The Keychain remembers which program stored an item. Does a rebuilt
-  `dh-agent`, which is a different program to the Keychain, get asked for
-  permission before it can read the pairing a previous build stored? A
-  daemon has nobody to answer that prompt.
+- Should a Keychain read that waits on a permission prompt time out with a
+  clear error, so one unanswered prompt cannot hold up every request? See
+  "Pairing" for what happens today.
 - Can the controller tell that the target is locked, so input can be refused
   then unless explicitly allowed?
 - How fast and how reliable is typing long text, and how do other keyboard
