@@ -218,7 +218,7 @@ enum AgentMCPServer {
             let coordinates = "Take a screenshot first. Coordinates are pixels of the last screenshot. "
                 + "After stale_screenshot, take a new one."
             return switch verb {
-            case .devices: "List paired devices and their reachability. Use an ID from this list with connect."
+            case .devices: "List paired devices with reachability and whether each is allowed. Use an allowed ID with connect."
             case .connect: "Open a session for the paired device identified by device."
             case .disconnect: "Release input and close the device's session."
             case .status: "Report the session phase and whether the device is ready for input."

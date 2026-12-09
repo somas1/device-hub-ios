@@ -12,10 +12,16 @@ import Foundation
 /// has found. The daemon starts that browse with the first `devices` or
 /// `connect` request, never before, and keeps it until `stop()`.
 public actor AgentDaemon {
+    public static let defaultMaxActionsPerSecond = 10
+    package static let actionRateRange = 1 ... 100
+
+    private let maxActionsPerSecond: Int
+    private let recordAction: @Sendable (AgentAction) throws -> Void
     private let client: DeviceHubClient
     private let discoveryWait: Duration
     private let now: @Sendable () -> Date
     private let saveImage: @Sendable (DeviceID, Data) throws -> String
+    private let allowsDevice: @Sendable (DeviceID) -> Bool
     private let canSend: @Sendable (DeviceKey, KeyModifiers) -> Bool
 
     private var browse: Task<Void, Never>?
@@ -37,6 +43,9 @@ public actor AgentDaemon {
     /// screenshot and returns its path; without one, screenshots fail.
     /// `canSend` checks whether the transport can translate a key and its
     /// modifiers. Without it, keyboard requests fail closed.
+    /// `allowsDevice` checks the current allowlist. Its default denies all devices.
+    /// `recordAction` must write a redacted record before any input can be sent.
+    /// Its default refuses all input requests.
     public init(
         client: DeviceHubClient,
         discoveryWait: Duration = .seconds(10),
@@ -44,13 +53,21 @@ public actor AgentDaemon {
             throw AgentError(.screenshotFailed)
         },
         canSend: @escaping @Sendable (DeviceKey, KeyModifiers) -> Bool = { _, _ in false },
+        allowsDevice: @escaping @Sendable (DeviceID) -> Bool = { _ in false },
+        maxActionsPerSecond: Int = AgentDaemon.defaultMaxActionsPerSecond,
+        recordAction: @escaping @Sendable (AgentAction) throws -> Void = { _ in
+            throw AgentError(.logFailed)
+        },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.client = client
+        self.maxActionsPerSecond = maxActionsPerSecond
+        self.recordAction = recordAction
         self.discoveryWait = discoveryWait
         self.now = now
         self.saveImage = saveImage
         self.canSend = canSend
+        self.allowsDevice = allowsDevice
         lastRequest = now()
     }
 
@@ -162,20 +179,51 @@ public actor AgentDaemon {
         guard !isStopped else {
             throw AgentError(.daemonUnavailable)
         }
-        switch request.verb {
-        case .devices:
+        // Resolve implicit targets against the sessions that were open when
+        // the request arrived. Revocation cannot redirect input to another device.
+        var open: [DeviceID] = []
+        var revoked: Set<DeviceID> = []
+        for (device, session) in sessions where await session.isOpen {
+            open.append(device)
+            if !allowsDevice(device) {
+                revoked.insert(device)
+                await session.stop()
+            }
+        }
+
+        if request.verb == .devices {
             guard request.device == nil else {
                 throw AgentError(.badRequest)
             }
             startBrowse()
-            if let seen {
-                return .devices(seen)
+            let devices: [DeviceSummary] = if let seen {
+                seen
+            } else {
+                try await pairedDevices()
             }
-            return try await .devices(pairedDevices())
+            let allowed = devices.map(\.id).filter(allowsDevice)
+            return .devices(devices, allowed: Set(allowed))
+        }
+
+        let implicitDevice = request.verb != .connect && open.count == 1 ? open.first : nil
+        guard let device = request.device ?? implicitDevice else {
+            throw AgentError(.deviceRequired)
+        }
+        if revoked.contains(device), request.verb == .release || request.verb == .disconnect {
+            return .done
+        }
+        guard !revoked.contains(device), open.contains(device) || allowsDevice(device) else {
+            throw AgentError(.notAllowed)
+        }
+        return try await handle(request, for: device)
+    }
+
+    private func handle(_ request: AgentRequest, for device: DeviceID) async throws -> AgentReply {
+        let admission = AgentInputAdmission(verb: request.verb, rateLimit: maxActionsPerSecond, record: recordAction)
+        switch request.verb {
+        case .devices:
+            throw AgentError(.badRequest)
         case .connect:
-            guard let device = request.device else {
-                throw AgentError(.deviceRequired)
-            }
             let session = sessions[device] ?? AgentDeviceSession(
                 deviceID: device,
                 connect: client.connect,
@@ -186,14 +234,18 @@ public actor AgentDaemon {
             }
             startBrowse()
             try await waitUntilReachable(device)
+            // A local edit could revoke permission during the discovery wait.
+            guard allowsDevice(device) else {
+                throw AgentError(.notAllowed)
+            }
             sessions[device] = session
             try await session.start()
             return .done
         case .disconnect:
-            try await openSession(request.device).1.stop()
+            try await session(for: device).stop()
             return .done
         case .status:
-            if let device = request.device, sessions[device] == nil {
+            if sessions[device] == nil {
                 return .status(
                     AgentDeviceStatus(
                         phase: .disconnected,
@@ -202,38 +254,39 @@ public actor AgentDaemon {
                     )
                 )
             }
-            return try await .status(openSession(request.device).1.status())
+            return try await .status(session(for: device).status())
         case .release:
-            try await openSession(request.device).1.release()
+            try await session(for: device).release()
             return .done
         case .tap:
-            try await openSession(request.device).1
-                .tap(pixel(request, .x, .y))
+            try await session(for: device)
+                .tap(pixel(request, .x, .y), admission: admission)
             return .done
         case .swipe, .drag:
             // A drag holds before it moves; a swipe does not.
             let isDrag = request.verb == .drag
-            try await openSession(request.device).1.drag(
+            try await session(for: device).drag(
                 from: pixel(request, .x1, .y1),
                 to: pixel(request, .x2, .y2),
                 duration: .milliseconds(request.numbers[.durationMs] ?? (isDrag ? 600 : 300)),
-                hold: .milliseconds(isDrag ? request.numbers[.holdMs] ?? 500 : 0)
+                hold: .milliseconds(isDrag ? request.numbers[.holdMs] ?? 500 : 0),
+                admission: admission
             )
             return .done
         case .type, .key:
             guard let keyboard = request.keyboard else {
                 throw AgentError(.badRequest)
             }
-            try await sendKeyboard(keyboard, to: openSession(request.device).1)
+            try await sendKeyboard(keyboard, to: session(for: device), admission: admission)
             return .done
         case .button:
             guard let button = request.button else {
                 throw AgentError(.badRequest)
             }
-            try await openSession(request.device).1.send(.buttonTap(button))
+            try await session(for: device).send(.buttonTap(button), admission: admission)
             return .done
         case .screenshot:
-            let (device, session) = try await openSession(request.device)
+            let session = try session(for: device)
             return try await session.screenshot(maxWidth: request.maxWidth) { [saveImage] screenshot in
                 guard let path = try? saveImage(device, screenshot.png) else {
                     throw AgentError(.screenshotFailed)
@@ -248,18 +301,20 @@ public actor AgentDaemon {
         }
     }
 
-    private func sendKeyboard(_ keyboard: AgentKeyboard, to session: AgentDeviceSession) async throws {
+    private func sendKeyboard(
+        _ keyboard: AgentKeyboard, to session: AgentDeviceSession, admission: AgentInputAdmission
+    ) async throws {
         switch keyboard {
         case let .text(keys):
             guard keys.allSatisfy({ canSend($0, []) }) else {
                 throw AgentError(.untypableText)
             }
-            try await session.type(keys)
+            try await session.type(keys, admission: admission)
         case let .key(key, modifiers):
             guard canSend(key, modifiers) else {
                 throw AgentError(.untypableText)
             }
-            try await session.send(.keyTap(key, modifiers: modifiers))
+            try await session.send(.keyTap(key, modifiers: modifiers), admission: admission)
         }
     }
 
@@ -274,25 +329,10 @@ public actor AgentDaemon {
         return AgentPixel(x: x, y: y)
     }
 
-    /// The named device's session, or the only open one when none is named.
-    private func openSession(
-        _ device: DeviceID?
-    ) async throws -> (DeviceID, AgentDeviceSession) {
-        if let device {
-            guard let session = sessions[device] else {
-                throw AgentError(.notConnected)
-            }
-            return (device, session)
+    private func session(for device: DeviceID) throws -> AgentDeviceSession {
+        guard let session = sessions[device] else {
+            throw AgentError(.notConnected)
         }
-        var open: [(DeviceID, AgentDeviceSession)] = []
-        for (device, session) in sessions
-            where await session.status().phase != .disconnected
-        {
-            open.append((device, session))
-        }
-        guard open.count == 1 else {
-            throw AgentError(.deviceRequired)
-        }
-        return open[0]
+        return session
     }
 }

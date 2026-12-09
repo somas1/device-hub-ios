@@ -156,11 +156,21 @@ struct AgentToolTests {
 
     /// Starts `serve` and returns once its socket accepts requests.
     private func startServing(
+        allowed: [String] = ["a", "b"],
         _ arguments: String...
     ) async throws -> Task<(String, Int32), Never> {
-        let serving = Task { await run("serve", arguments[0], arguments[1]) }
+        // Seed the real shell's policy file without depending on the edit commands.
+        if !allowed.isEmpty {
+            let fileManager = FileManager.default
+            try fileManager.createDirectory(at: location.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let list = location.directory.appending(path: "allowlist")
+            try Data(allowed.joined(separator: "\n").utf8).write(to: list)
+            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: list.path)
+        }
+        let serving = Task { await run(["serve"] + arguments) }
         for _ in 0 ..< 2000 {
-            if await run("status", "--device", "a").1 == 0 {
+            let status = await run("status", "--device", "a")
+            if status.1 == 0 || status.0.contains(#""code":"not_allowed""#) {
                 return serving
             }
             try await Task.sleep(for: .milliseconds(1))
@@ -271,7 +281,7 @@ struct AgentToolTests {
         #expect(
             await run("devices")
                 == (
-                    #"{"devices":[{"id":"a","name":"Synthetic iPad","product_type":"iPad0,0","reachable":true}],"ok":true}"#
+                    #"{"devices":[{"allowed":true,"id":"a","name":"Synthetic iPad","product_type":"iPad0,0","reachable":true}],"ok":true}"#
                         + "\n",
                     0
                 )
@@ -322,6 +332,7 @@ struct AgentToolTests {
         let roster = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
         let devices = try #require(roster["devices"] as? [[String: Any]])
         #expect(devices.compactMap { $0["id"] as? String } == ["a"])
+        #expect(devices.compactMap { $0["allowed"] as? Bool } == [true])
         #expect(await log.entries.isEmpty)
     }
 
@@ -348,6 +359,7 @@ struct AgentToolTests {
                 + "\n"
         )
         #expect(exitCode == 0)
+        #expect(!FileManager.default.fileExists(atPath: location.directory.appending(path: "allowlist").path))
         // The lock is free again: a daemon can start after pairing.
         try AgentSocketServer(location: location) { $0 }.stop()
     }
@@ -524,5 +536,115 @@ struct AgentToolTests {
 
         stop.continuation.yield()
         _ = await serving.value
+    }
+}
+
+extension AgentToolTests {
+    @Test(arguments: ["missing", "empty", "group-writable", "directory", "symlink", "invalid UTF-8", "valid"])
+    func theDaemonTrustsOnlyAValidPrivateAllowlist(kind: String) async throws {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: location.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? fileManager.removeItem(at: location.directory) }
+        let list = location.directory.appending(path: "allowlist")
+        switch kind {
+        case "missing":
+            break
+        case "empty":
+            try Data().write(to: list)
+        case "directory":
+            try fileManager.createDirectory(at: list, withIntermediateDirectories: false)
+        case "symlink":
+            let source = location.directory.appending(path: "fixture")
+            try Data("a\n".utf8).write(to: source)
+            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: source.path)
+            try fileManager.createSymbolicLink(at: list, withDestinationURL: source)
+        case "invalid UTF-8":
+            try Data([0x61, 0x0A, 0xFF]).write(to: list)
+        default:
+            try Data("a\n\na\n\r\n".utf8).write(to: list)
+        }
+        if !["missing", "symlink"].contains(kind) {
+            try fileManager.setAttributes([.posixPermissions: kind == "group-writable" ? 0o620 : 0o600], ofItemAtPath: list.path)
+        }
+        let serving = try await startServing(allowed: [], "--idle-seconds", "600")
+        let status = await run("status", "--device", "a")
+        stop.continuation.yield()
+        _ = await serving.value
+
+        if kind == "valid" {
+            #expect(status.1 == 0)
+        } else {
+            #expect(status.1 == 1)
+            #expect(status.0.contains(#""code":"not_allowed""#))
+        }
+        #expect(await log.entries.isEmpty)
+    }
+
+    @Test(arguments: [
+        ["allow"], ["deny"], ["allow", ""], ["deny", ""],
+        ["allow", "a\nb"], ["deny", "a\rb"], ["allow", "a", "b"], ["deny", "a", "--device", "b"]
+    ])
+    func malformedAllowlistEditsFailWithoutCreatingTheDirectory(arguments: [String]) async {
+        let result = await run(arguments)
+        #expect(result == (failure(.badRequest), 1))
+        #expect(!FileManager.default.fileExists(atPath: location.directory.path))
+    }
+
+    @Test
+    func allowAndDenyRoundTripWithoutADaemonOrTransport() async throws {
+        defer { try? FileManager.default.removeItem(at: location.directory) }
+        let edits = [
+            ["allow", "a"], ["allow", "b"], ["allow", "a"], ["deny", "b"],
+            ["deny", "b"], ["deny", "a"], ["deny", "a"], ["allow", "a"]
+        ]
+        for edit in edits {
+            let result = await run(edit, client: {
+                Issue.record("allowlist edit tried to build the transport")
+                throw ClientUnavailable()
+            })
+            #expect(result == ("{\"ok\":true}\n", 0))
+        }
+        let list = location.directory.appending(path: "allowlist")
+        #expect(try String(contentsOf: list, encoding: .utf8) == "a\n")
+        let attributes = try FileManager.default.attributesOfItem(atPath: list.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        #expect(!FileManager.default.fileExists(atPath: location.directory.appending(path: "agent.sock").path))
+    }
+
+    @Test(arguments: ["status", "screenshot", "button", "release", "disconnect", "devices"])
+    func theNextRequestClosesARevokedSession(verb: String) async throws {
+        defer { try? FileManager.default.removeItem(at: location.directory) }
+        let serving = try await startServing("--idle-seconds", "600")
+        #expect(await run("connect", "--device", "a").1 == 0)
+        #expect(await run("deny", "a").1 == 0)
+
+        let result = await run(verb == "button" ? [verb, "home"] : [verb])
+        let entries = await log.entries
+        let listed = await run("devices")
+        stop.continuation.yield()
+        _ = await serving.value
+
+        if ["release", "disconnect", "devices"].contains(verb) {
+            #expect(result.1 == 0)
+        } else {
+            #expect(result.0.contains(#""code":"not_allowed""#))
+            #expect(result.1 == 1)
+        }
+        #expect(entries == ["connect", "release", "disconnect"])
+        #expect(listed.0.contains(#""allowed":false"#))
+    }
+
+    @Test(arguments: ["0", "-1", "101", "1.5", "soon", "", "1", "100"])
+    func serveChecksTheActionRateOption(value: String) async {
+        defer { try? FileManager.default.removeItem(at: location.directory) }
+        stop.continuation.finish()
+
+        let result = await run("serve", "--max-actions-per-second", value)
+        if ["1", "100"].contains(value) {
+            #expect(result == ("{\"ok\":true}\n", 0))
+        } else {
+            #expect(result == (failure(.badRequest), 1))
+            #expect(!FileManager.default.fileExists(atPath: location.directory.path))
+        }
     }
 }

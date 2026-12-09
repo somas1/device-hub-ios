@@ -68,7 +68,7 @@ struct AgentKeyboardTests {
 
     @Test
     func keyboardInputFailsClosedWithoutAnAdapter() async throws {
-        let daemon = AgentDaemon(client: harness.makeClient())
+        let daemon = AgentDaemon(client: harness.makeClient(), allowsDevice: { _ in true })
         try await makeReady(daemon)
 
         #expect(await harness.ask(daemon, #"{"v":1,"verb":"type","text":"7a"}"#) == untypable)
@@ -161,7 +161,7 @@ struct AgentKeyboardTests {
         try await sessionHarness.waitForStatus(\.inputEnabled)
 
         let typing = Task {
-            try await sessionHarness.session.type([.character("a"), .character("b")])
+            try await sessionHarness.session.type([.character("a"), .character("b")], admission: nil)
         }
         defer { resume.continuation.finish() }
         for _ in 0 ..< 2000 {
