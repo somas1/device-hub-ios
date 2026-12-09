@@ -446,4 +446,38 @@ struct AgentToolTests {
         stop.continuation.yield()
         _ = await serving.value
     }
+
+    @Test(arguments: [
+        ["button"], ["button", "--device", "a"], ["button", "home", "lock"],
+        ["button", "synthetic_unknown_button"], ["button", ""], ["button", "home", "--ms", "2"]
+    ])
+    func badButtonArgumentsShowUsageWithoutSending(arguments: [String]) async throws {
+        let requests = Lines()
+        let server = try AgentSocketServer(location: location) { line in
+            requests.append(line)
+            return AgentReply.done.line
+        }
+        defer { server.stop() }
+
+        let (output, exitCode) = await run(arguments, client: { throw ClientUnavailable() })
+
+        #expect(exitCode == 1)
+        #expect(output.contains(#""code":"bad_request""#))
+        #expect(output.contains("dh-agent button NAME [--device ID]"))
+        #expect(output.contains("home, lock, siri, volume-up, volume-down, mute"))
+        #expect(requests.all.isEmpty)
+    }
+
+    @Test
+    func buttonCommandsReachTheDaemonWithAnOptionalDevice() async throws {
+        let serving = try await startServing("--idle-seconds", "600")
+        #expect(await run("connect", "--device", "a") == ("{\"ok\":true}\n", 0))
+
+        #expect(await run("button", "volume-up") == (failure(.notReady), 1))
+        #expect(await run("button", "home", "--device", "b") == (failure(.notConnected), 1))
+        #expect(await log.entries == ["connect"])
+
+        stop.continuation.yield()
+        _ = await serving.value
+    }
 }

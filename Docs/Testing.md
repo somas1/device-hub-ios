@@ -73,6 +73,10 @@ and CLI parsing, redaction, whole-string validation before sending, one tap
 per character, readiness, and release after an interrupted send. Shell tests
 exercise the adapter against the same US-layout map the native encoder uses.
 
+Button tests check all six tap mappings in fake sessions, strict request
+fields, and refusal without replay when input is unavailable. CLI tests use
+a local socket to check that invalid arguments return usage before sending.
+
 Run `mise run setup` in a new checkout or worktree before this task. If
 Xcode plans a build while `Rust/Artifacts/DeviceHubFFI.xcframework` is
 missing, it can keep reporting the framework as missing after it is built.

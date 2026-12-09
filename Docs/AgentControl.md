@@ -2,9 +2,9 @@
 
 **In progress.** The tree includes `dh-agent pair` and `dh-agent serve`.
 The `devices`, `connect`, `disconnect`, `status`, `release`, `screenshot`,
-`tap`, `swipe`, `drag`, `type`, and `key` commands reach the daemon over
-its socket. A tap and a swipe have each been run once on one iPad. Device
-verification is pending for `drag`, `type`, and `key`.
+`tap`, `swipe`, `drag`, `type`, `key`, and `button` commands reach the daemon
+over its socket. A tap, a swipe, `type`, and `key` have each been run once on
+one iPad. `drag` and `button` have not been tried on a device.
 See [Order of work](#order-of-work) for the remaining steps.
 
 ## Goal
@@ -144,9 +144,8 @@ contents, or addresses. Only `pair` prints anything before its result.
 | `dh-agent drag X1 Y1 X2 Y2 [--ms N] [--hold-ms N] [--device ID]` | Hold before moving. Movement defaults to 600 ms and the hold defaults to 500 ms. Each accepts 0 to 10000 ms. |
 | `dh-agent type TEXT [--device ID]` | Type one text argument of 1 to 2000 characters as key taps. Quote it if it contains spaces. |
 | `dh-agent key NAME [--mods cmd,shift,…] [--device ID]` | Tap one named key or character. Pass optional modifiers as a comma-separated list. |
-| `dh-agent button NAME` | Tap `home`, `lock`, `siri`, `volume-up`, `volume-down`, or `mute`. |
-| `dh-agent release` | Release every key, touch, and button this controller may be holding. |
-| `dh-agent mcp` | Serve the same verbs as MCP tools on standard input and output. |
+| `dh-agent button NAME [--device ID]` | Tap `home`, `lock`, `siri`, `volume-up`, `volume-down`, or `mute`. Requires input readiness and can run before taking a screenshot. |
+| `dh-agent release [--device ID]` | Release every key, touch, and button this controller may be holding. |
 
 `--device ID` selects a target on every verb. It may be omitted when exactly
 one device has an open session; `connect` always needs it.
@@ -203,16 +202,17 @@ One connection carries one request and one reply. A request with an unknown
 version, verb, or field is refused, and a line longer than 64 KiB is closed
 unanswered. Requests run strictly one after another, across all devices.
 
-On the wire, `type` requires a string field named `text`. The `key` verb
-requires a string field named `key` and accepts an optional `mods` array
-of strings. Omit `mods` or pass an empty array for no modifiers. These
-fields are accepted only by their respective verbs.
+On the wire, `type` requires a string field named `text`, and `button`
+requires a string field named `name`. The `key` verb requires a string
+field named `key` and accepts an optional `mods` array of strings. Omit
+`mods` or pass an empty array for no modifiers. These fields are accepted
+only by their respective verbs.
 
 A failure reply names one code from a fixed list. The codes so far:
 
 | Code | Meaning |
 | --- | --- |
-| `bad_request` | A malformed request, an unexpected field, an unknown key name or modifier, or text outside the allowed length. |
+| `bad_request` | A malformed request, an unexpected field, an unknown button name, key name, or modifier, or text outside the allowed length. |
 | `unsupported_version` | `v` is not `1`. |
 | `unknown_verb` | The verb is not one the controller has. |
 | `not_connected` | No session is open for the device. |
@@ -241,9 +241,9 @@ from the transport's own fixed list of errors, for example
 
 ### MCP tools
 
-`dh-agent mcp` speaks JSON-RPC 2.0 over standard input and output and
-implements `initialize`, `tools/list`, and `tools/call`. It is a client of
-the daemon, exactly like the CLI. The tool names and inputs are:
+The planned `dh-agent mcp` will speak JSON-RPC 2.0 over standard input and
+output and implement `initialize`, `tools/list`, and `tools/call`. It will
+use the same daemon as the CLI. The planned tool names and inputs follow.
 
 | Tool | Input |
 | --- | --- |
@@ -344,6 +344,13 @@ key names never appear in the controller's logs, replies, or error messages.
 
 Other layouts and text input through the pasteboard are open questions.
 
+## Hardware buttons
+
+The controller and app share the Rust HID path, which uses the opposite
+physical volume button in upside-down portrait on all targets and in
+landscape left on iPads. The transport queries the target's orientation for
+volume presses and sends the named button if it cannot get a usable reading.
+
 ## Pairing and identity
 
 The controller is its own controller, not a copy of an app install. It has
@@ -395,14 +402,15 @@ The controller sends real input to a real device. It fails closed.
   app's existing gate.
 - **No replay.** A request that arrives while a session is not ready is
   refused. Nothing is queued across a reconnect.
-- **Release.** `release` runs when the daemon exits normally, on `SIGINT` and
-  `SIGTERM`, when a session ends, and after an idle timeout (no request for
-  `--idle-seconds`; the daemon then exits). On every exit the daemon first
-  stops accepting requests, and a request that was already on its way is
-  refused, so nothing can open a session behind the shutdown. A process that
-  is killed outright cannot run it; the session's transport then closes, and
-  the Rust worker's own cleanup applies. A successful release is not proof
-  that the target physically let go.
+- **Release.** `release` sends one release-all command for the session's held
+  keys and modifiers, touches, and hardware buttons. The daemon also releases
+  input when it exits normally, on `SIGINT` and `SIGTERM`, when a session ends,
+  and after an idle timeout (no request for `--idle-seconds`). On every exit
+  the daemon first stops accepting requests, and a request that was already
+  on its way is refused, so nothing can open a session behind the shutdown.
+  A process that is killed outright cannot run it; the session's transport
+  then closes, and the Rust worker's own cleanup applies. A successful
+  release is not proof that the target physically let go.
 - **One controller per device.** One daemon runs per user, and it holds at
   most one session per device. A second daemon refuses to start. If another
   host already owns the target's media session, the controller reports the

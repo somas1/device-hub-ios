@@ -84,14 +84,22 @@ public struct AgentError: Error, Equatable, Sendable {
     public let code: AgentErrorCode
     /// Why the transport failed, when it said. A closed list like the code.
     public let reason: DeviceHubError?
+    private var usage: String?
 
     public var message: String {
-        code.message
+        usage ?? code.message
     }
 
     public init(_ code: AgentErrorCode, reason: DeviceHubError? = nil) {
         self.code = code
         self.reason = reason
+    }
+
+    package static var buttonUsage: Self {
+        let names = AgentButtonName.allCases.map(\.rawValue).joined(separator: ", ")
+        var error = Self(.badRequest)
+        error.usage = "Usage: dh-agent button NAME [--device ID]. NAME is one of \(names)."
+        return error
     }
 }
 
@@ -108,6 +116,28 @@ public enum AgentVerb: String, CaseIterable, Sendable {
     case drag
     case type
     case key
+    case button
+}
+
+/// Shared names for button arguments on the command line and socket.
+package enum AgentButtonName: String, CaseIterable, Decodable {
+    case home
+    case lock
+    case siri
+    case volumeUp = "volume-up"
+    case volumeDown = "volume-down"
+    case mute
+
+    var button: DeviceButton {
+        switch self {
+        case .home: .home
+        case .lock: .lock
+        case .siri: .siri
+        case .volumeUp: .volumeUp
+        case .volumeDown: .volumeDown
+        case .mute: .mute
+        }
+    }
 }
 
 /// The whole-number fields a request may carry, by wire name.
@@ -127,7 +157,7 @@ private extension AgentVerb {
     /// Numbers the verb needs, and numbers it merely accepts.
     var numbers: (required: Set<AgentNumber>, optional: Set<AgentNumber>) {
         switch self {
-        case .devices, .connect, .disconnect, .status, .release, .type, .key: ([], [])
+        case .devices, .connect, .disconnect, .status, .release, .type, .key, .button: ([], [])
         case .screenshot: ([], [.maxWidth])
         case .tap: ([.x, .y], [])
         case .swipe: ([.x1, .y1, .x2, .y2], [.durationMs])
@@ -146,6 +176,7 @@ public struct AgentRequest: Equatable, Sendable {
     /// The numbers the verb takes, and no others.
     public let numbers: [AgentNumber: Int]
     let keyboard: AgentKeyboard?
+    let button: DeviceButton?
 
     /// Widest image a `screenshot` may return.
     public var maxWidth: Int? {
@@ -186,6 +217,7 @@ extension AgentRequest: Decodable {
         case text
         case key
         case mods
+        case name
     }
 
     private struct AnyField: CodingKey {
@@ -225,7 +257,7 @@ extension AgentRequest: Decodable {
             throw AgentError(.unknownVerb)
         }
         let device = try fields.decodeIfPresent(String.self, forKey: .device)
-        guard device != "" else {
+        guard device != "", verb == .button || !fields.contains(.name) else {
             throw AgentError(.badRequest)
         }
 
@@ -252,6 +284,7 @@ extension AgentRequest: Decodable {
         self.verb = verb
         self.device = device.map(DeviceID.init(rawValue:))
         keyboard = try Self.decodeKeyboard(fields, for: verb)
+        button = verb == .button ? try fields.decode(AgentButtonName.self, forKey: .name).button : nil
     }
 
     private static func decodeKeyboard(
