@@ -199,9 +199,14 @@ visible, typed failure rather than an implicit mounting flow.
   two reports.
 - A successful write is not treated as proof that an input landed; real-device
   validation must observe the target.
-- Media teardown always names this app's session UUID. The upstream
-  `stopAll=true` convenience call is prohibited. If another host owns an unknown
-  media session, the app reports Device Busy rather than stopping that session.
+- Media teardown sends the target no stop for the media session. Closing a
+  session releases input and then closes the connections; the target is left
+  to notice that the stream ended. In hand tests one target kept showing an
+  active screen sharing session long after the controller had disconnected.
+  A stop that names only this app's session UUID is intended and not yet
+  implemented. The upstream `stopAll=true` convenience call is prohibited. If
+  another host owns an unknown media session, the app reports Device Busy
+  rather than stopping that session.
 - A failed input release is reported as the redacted, user-visible
   `inputCleanupFailed` error, even when the session's public streams have
   already finished. Its copy says release is unconfirmed, not successful.

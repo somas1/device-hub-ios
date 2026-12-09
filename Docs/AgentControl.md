@@ -578,6 +578,14 @@ observations, not guarantees.
   this controller reached `connecting` and was closed about three seconds
   later, with no reason reported. When the other controller stopped viewing,
   the same `connect` held.
+- **The target keeps showing a session after `disconnect`.** The controller
+  releases input and closes its connections, but sends no stop for the
+  screen stream. One target went on showing an active screen sharing session
+  for hours after the daemon had exited.
+- **A target can file two controllers under one paired entry.** Every build
+  sends the same placeholder serial number and hardware addresses when it
+  pairs. One target listed a newly paired controller's sessions under an
+  older controller's name and pairing date, with no entry of its own.
 - **The same path works on iPhone.** Pairing, `connect`, `screenshot`,
   `tap`, `swipe`, `type`, `key` and `button` worked unchanged on one iPhone
   in portrait.
@@ -587,6 +595,8 @@ observations, not guarantees.
 - Which session loses when the controller is connected first and another
   controller then starts viewing the same target?
 - Should later Keychain operations also time out if they raise a permission prompt?
+- How should `disconnect` stop only this controller's own screen stream?
+- Should each install send its own serial number and hardware addresses?
 - Should `status` say why a session closed?
 - How fast and how reliable is typing long text, and how do other keyboard
   layouts behave?
