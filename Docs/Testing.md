@@ -282,6 +282,15 @@ out, repeated cancel and free, and repeated cancellation after a worker panic
 or with no callback dispatcher. Like the Swift tests, these do not show that a
 device physically released input.
 
+The Rust connection teardown tests run the live control and screenshot
+paths over a synthetic tunnel peer. They read TCP packets and tunnel EOF
+after the worker's current-thread runtime has exited. They check that
+cancellation delivers held input release before service FINs and that
+DisplayService receives no teardown request. They also cover a stalled
+tunnel shutdown under the shared three-second connection close deadline,
+preservation of input release success and failure, and the screenshot
+service FIN. The effect on a real target's sharing indicator is unverified.
+
 ## Native video failure classification
 
 `NativeVideoBoundaryTests.nativeFailureConsumerOrdering` uses real native

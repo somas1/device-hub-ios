@@ -127,6 +127,13 @@ are each one bounded Rust command; their down/up pair cannot interleave with
 cancellation or another queued input. If release delivery fails, teardown
 retains and retries the held state through the common cleanup path.
 
+After input cleanup, teardown gives the session's own service streams, the
+tunnel transport, and the RemotePairing socket one shared three-second deadline
+to close in order. The worker waits for the adapter to process the queued TCP
+FINs before shutting down the tunnel. Screenshot completion follows the same
+sequence. Teardown sends neither `stopmediastream` nor `stopAll`. The effect
+on a real target's sharing indicator is unverified.
+
 ## Ownership and threading
 
 - Input structures and `DhBytes` spans are borrowed only for a constructor
