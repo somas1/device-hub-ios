@@ -145,7 +145,7 @@ The `mcp` command streams [MCP replies](#mcp-tools) until stdin closes.
 | `dh-agent allow DEVICE` | Add the device ID to the local allowlist. |
 | `dh-agent deny DEVICE` | Remove the device ID from the local allowlist. |
 | `dh-agent mcp` | Serve MCP over standard input and output. |
-| `dh-agent status [--device ID]` | Report session phase and whether input is enabled. |
+| `dh-agent status [--device ID]` | Report the session phase, whether input is enabled, and the last close reason when available. |
 | `dh-agent screenshot [--device ID] [--max-width N]` | Write the current upright image as a PNG and report its path, width, height, orientation, and the frame's age. |
 | `dh-agent tap X Y [--device ID]` | Touch down, then up, at one point. |
 | `dh-agent swipe X1 Y1 X2 Y2 [--ms N] [--device ID]` | Touch down, move along a line, then up. Movement defaults to 300 ms and accepts 0 to 10000 ms. |
@@ -249,6 +249,22 @@ A failure reply names one code from a fixed list. The codes so far:
 A failure that came from the transport also carries `"reason"`, one name
 from the transport's own fixed list of errors, for example
 `"incorrect_pairing_code"`, `"needs_pairing"`, or `"device_offline"`.
+
+The `status` reply reports `phase` and `input_enabled`. It also reports
+`frame_age_ms` when there is a live frame. It includes `close_reason` only
+when the device is `disconnected` and a session for that device has ended
+since the daemon started. The daemon keeps the reason in memory for that
+device and clears it when a new session starts connecting.
+
+`close_reason` uses a fixed vocabulary.
+
+- A transport error uses the same fixed names as `reason` in error replies,
+  such as `connection_lost`, `device_busy`, or `peer_authentication_failed`.
+- `requested` means the controller closed the session after `disconnect`,
+  shutdown, the idle timeout, or removal from the allowlist. After removal,
+  `status` can read the reason once the device is allowed again. After shutdown,
+  the daemon no longer answers `status`.
+- `unknown` means the session ended without an error from the transport.
 
 ### MCP tools
 
@@ -577,15 +593,8 @@ observations, not guarantees.
   another controller was showing the target's screen, a new session from
   this controller reached `connecting` and was closed about three seconds
   later, with no reason reported. When the other controller stopped viewing,
-  the same `connect` held.
-- **The target keeps showing a session after `disconnect`.** The controller
-  releases input and closes its connections, but sends no stop for the
-  screen stream. One target went on showing an active screen sharing session
-  for hours after the daemon had exited.
-- **A target can file two controllers under one paired entry.** Every build
-  sends the same placeholder serial number and hardware addresses when it
-  pairs. One target listed a newly paired controller's sessions under an
-  older controller's name and pairing date, with no entry of its own.
+  the same `connect` held. `status` now reports a close reason when the
+  transport gives one and reports `unknown` when it gives none.
 - **The same path works on iPhone.** Pairing, `connect`, `screenshot`,
   `tap`, `swipe`, `type`, `key` and `button` worked unchanged on one iPhone
   in portrait.
@@ -595,9 +604,6 @@ observations, not guarantees.
 - Which session loses when the controller is connected first and another
   controller then starts viewing the same target?
 - Should later Keychain operations also time out if they raise a permission prompt?
-- How should `disconnect` stop only this controller's own screen stream?
-- Should each install send its own serial number and hardware addresses?
-- Should `status` say why a session closed?
 - How fast and how reliable is typing long text, and how do other keyboard
   layouts behave?
 - Is an element tree reachable over the developer tunnel without an app on
