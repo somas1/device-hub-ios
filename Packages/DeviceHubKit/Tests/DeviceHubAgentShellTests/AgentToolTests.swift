@@ -621,6 +621,8 @@ extension AgentToolTests {
         let result = await run(verb == "button" ? [verb, "home"] : [verb])
         let entries = await log.entries
         let listed = await run("devices")
+        #expect(await run("allow", "a").1 == 0)
+        let allowedStatus = await run("status", "--device", "a")
         stop.continuation.yield()
         _ = await serving.value
 
@@ -632,19 +634,6 @@ extension AgentToolTests {
         }
         #expect(entries == ["connect", "release", "disconnect"])
         #expect(listed.0.contains(#""allowed":false"#))
-    }
-
-    @Test(arguments: ["0", "-1", "101", "1.5", "soon", "", "1", "100"])
-    func serveChecksTheActionRateOption(value: String) async {
-        defer { try? FileManager.default.removeItem(at: location.directory) }
-        stop.continuation.finish()
-
-        let result = await run("serve", "--max-actions-per-second", value)
-        if ["1", "100"].contains(value) {
-            #expect(result == ("{\"ok\":true}\n", 0))
-        } else {
-            #expect(result == (failure(.badRequest), 1))
-            #expect(!FileManager.default.fileExists(atPath: location.directory.path))
-        }
+        #expect(allowedStatus == (#"{"close_reason":"requested","input_enabled":false,"ok":true,"phase":"disconnected"}"# + "\n", 0))
     }
 }

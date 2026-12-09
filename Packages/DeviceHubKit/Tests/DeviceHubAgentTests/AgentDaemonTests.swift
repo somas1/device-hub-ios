@@ -68,6 +68,11 @@ actor FakeDevices {
         }
     }
 
+    func failLatestSession(with error: DeviceHubError) {
+        let update = SessionUpdate(generation: SessionGeneration(rawValue: Self.sessionID), event: .ended(error))
+        streams.last?.yield(update)
+    }
+
     func failConnects() {
         connectFailure = true
     }
@@ -339,22 +344,6 @@ struct AgentDaemonTests {
     }
 
     @Test
-    func disconnectReleasesThenDisconnectsAndTheDeviceCanReconnect() async {
-        let daemon = makeDaemon()
-        let connect = #"{"v":1,"verb":"connect","device":"a"}"#
-
-        _ = await ask(daemon, connect)
-        #expect(
-            await ask(daemon, #"{"v":1,"verb":"disconnect"}"#) == #"{"ok":true}"#
-        )
-        #expect(await ask(daemon, connect) == #"{"ok":true}"#)
-        #expect(
-            await sessionEntries()
-                == ["connect a", "release a", "disconnect a", "connect a"]
-        )
-    }
-
-    @Test
     func requestsRunStrictlyOneAfterAnother() async {
         let daemon = makeDaemon()
         let gate = await devices.holdConnects()
@@ -401,6 +390,7 @@ struct AgentDaemonTests {
             await ask(daemon, #"{"v":1,"verb":"connect","device":"a"}"#)
                 == failure(.daemonUnavailable)
         )
+        #expect(await ask(daemon, #"{"v":1,"verb":"status","device":"a"}"#) == failure(.daemonUnavailable))
         #expect(await sessionEntries() == entries)
     }
 

@@ -119,12 +119,7 @@ public struct AgentError: Error, Equatable, Sendable {
         if isStoreTimeout {
             return "store_timeout"
         }
-        // `incorrectPairingCode` is written `incorrect_pairing_code`.
-        return reason.map {
-            String(describing: $0).reduce(into: "") {
-                $0 += $1.isUppercase ? "_" + $1.lowercased() : String($1)
-            }
-        }
+        return reason?.wireReason
     }
 
     package static var buttonUsage: Self {
@@ -132,6 +127,15 @@ public struct AgentError: Error, Equatable, Sendable {
         var error = Self(.badRequest)
         error.usage = "Usage: dh-agent button NAME [--device ID]. NAME is one of \(names)."
         return error
+    }
+}
+
+private extension DeviceHubError {
+    var wireReason: String {
+        // `incorrectPairingCode` is written `incorrect_pairing_code`.
+        String(describing: self).reduce(into: "") {
+            $0 += $1.isUppercase ? "_" + $1.lowercased() : String($1)
+        }
     }
 }
 
@@ -350,6 +354,19 @@ public struct AgentDeviceStatus: Equatable, Sendable {
         case connected
     }
 
+    public enum CloseReason: Equatable, Sendable {
+        case requested
+        /// `nil` means the transport gave no error.
+        case transport(DeviceHubError?)
+
+        fileprivate var wireValue: String {
+            switch self {
+            case .requested: "requested"
+            case let .transport(error): error?.wireReason ?? "unknown"
+            }
+        }
+    }
+
     public let phase: Phase
     /// True only while the session, a live frame, and input readiness all
     /// belong to the current connection.
@@ -357,15 +374,19 @@ public struct AgentDeviceStatus: Equatable, Sendable {
     /// Age of the newest live frame. A still screen sends no new frames, so
     /// a large age alone does not mean the session is unhealthy.
     public let frameAgeMilliseconds: Int?
+    /// The most recent session's close reason, available only while disconnected.
+    public let closeReason: CloseReason?
 
     public init(
         phase: Phase,
         inputEnabled: Bool,
-        frameAgeMilliseconds: Int?
+        frameAgeMilliseconds: Int?,
+        closeReason: CloseReason? = nil
     ) {
         self.phase = phase
         self.inputEnabled = inputEnabled
         self.frameAgeMilliseconds = frameAgeMilliseconds
+        self.closeReason = closeReason
     }
 }
 
@@ -396,6 +417,7 @@ public enum AgentReply: Equatable, Sendable {
             object["phase"] = status.phase.rawValue
             object["input_enabled"] = status.inputEnabled
             object["frame_age_ms"] = status.frameAgeMilliseconds
+            object["close_reason"] = status.closeReason?.wireValue
         case let .devices(devices, allowed):
             object["devices"] = devices.map {
                 [
