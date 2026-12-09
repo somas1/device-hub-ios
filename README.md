@@ -103,7 +103,9 @@ Run `mise tasks` for the full task list.
 
 After `mise run setup`, run `mise run test:live-macos` to build the Mac tool.
 Find `dh-agent` in `Build/Products/Debug` under the task's DerivedData
-directory. Substitute the binary's absolute path in your client's setup.
+directory. Later builds replace that file, so copy it to a folder of your
+own, such as `~/.local/bin`, and use the copy's absolute path in your
+client's setup.
 
 For Claude Code, run
 
@@ -111,13 +113,33 @@ For Claude Code, run
 claude mcp add device-hub -- /path/to/dh-agent mcp
 ```
 
-For Codex, add this table to `~/.codex/config.toml`
+For Codex, run
+
+```sh
+codex mcp add device-hub -- /path/to/dh-agent mcp
+```
+
+This adds the following table to `~/.codex/config.toml`
 
 ```toml
 [mcp_servers.device-hub]
 command = "/path/to/dh-agent"
 args = ["mcp"]
 ```
+
+Codex asks for approval before each tool call. A non-interactive
+`codex exec` run has nobody to ask and cancels the call unless you start it
+with an approval option such as `--approve-for-me`.
+
+For the Antigravity CLI, run
+
+```sh
+agy mcp add device-hub /path/to/dh-agent mcp
+```
+
+Each client starts its own `dh-agent mcp` process. Until the daemon is
+running, every tool answers `daemon_unavailable`, which is a quick way to
+check the setup without touching a device.
 
 Run `dh-agent pair` once for the device, then run `dh-agent allow DEVICE`
 with the ID returned by pairing. The allowlist controls which paired
