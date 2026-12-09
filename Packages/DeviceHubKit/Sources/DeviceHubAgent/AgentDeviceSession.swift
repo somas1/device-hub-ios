@@ -166,7 +166,7 @@ public actor AgentDeviceSession {
             throw AgentError(.rateLimited)
         }
         do {
-            try admission.record(AgentAction(time: time, verb: admission.verb))
+            try admission.record(AgentAction(time: time, verb: admission.verb, coordinates: admission.coordinates))
         } catch {
             throw AgentError(.logFailed)
         }

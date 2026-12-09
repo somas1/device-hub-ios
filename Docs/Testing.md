@@ -92,10 +92,11 @@ They check all six input verbs, independent device budgets, rejected requests,
 reconnects, and release at the limit. CLI tests check the configuration bounds.
 
 Action log tests read the file from the fake transport as input is sent.
-They check one timestamp and verb per request, absence of request data in
-the bytes, owner-only permissions, and refusal when the logger is missing
-or the file is unsafe. A tiny rotation limit exercises replacement of the
-previous file and failure to rotate.
+They check that each line contains only a timestamp and verb by default.
+With `--log-coordinates`, they check that only touch actions add their
+requested screenshot pixels. They also check owner-only permissions and
+refusal when the logger is missing or the file is unsafe. A tiny rotation
+limit exercises replacement of the previous file and failure to rotate.
 
 `AgentMCPServerTests` feed JSON lines directly into the MCP translator
 with injected daemon and file operations. They cover version negotiation,

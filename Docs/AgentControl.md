@@ -137,7 +137,7 @@ The `mcp` command streams [MCP replies](#mcp-tools) until stdin closes.
 
 | Command | Effect |
 | --- | --- |
-| `dh-agent serve [--idle-seconds N] [--max-actions-per-second N]` | Run the daemon in the foreground until signalled or idle. The default idle timeout is 900 seconds. The input limit defaults to 10 and accepts 1 to 100. |
+| `dh-agent serve [--idle-seconds N] [--max-actions-per-second N] [--log-coordinates]` | Run the daemon in the foreground until signalled or idle. The default idle timeout is 900 seconds. The input limit defaults to 10 and accepts 1 to 100. Touch coordinate logging is off by default. |
 | `dh-agent connect --device ID` | Open the session for one paired device. Waits up to 10 seconds for the network to show the device, then until the session is open or has failed. |
 | `dh-agent disconnect [--device ID]` | Release input, then close the device's session. |
 | `dh-agent devices` | List paired devices and whether the network shows each one now. Each entry also reports whether the device is allowed. |
@@ -477,11 +477,15 @@ The controller sends real input to a real device. It fails closed.
   and `release` are outside the limit.
 - **Action log.** Before sending an input action, the daemon writes one
   JSON line to `actions.jsonl` in its socket directory. Each line contains
-  only the UTC time in ISO 8601 format and the input verb. The
-  protocol-security rules exclude touch coordinates from anything kept.
+  the UTC time in ISO 8601 format and the input verb. Starting the daemon
+  with `--log-coordinates` adds the request's screenshot pixels, `x` and `y`
+  for `tap` and `x1`, `y1`, `x2`, and `y2` for `swipe` and `drag`.
+  The switch is off by default because a run of taps on an on-screen
+  keyboard or passcode pad can reveal what was entered. The setting lasts
+  until the daemon exits. Socket and MCP clients cannot change it.
   Durations, button names, typed text and its length, key names, modifiers,
-  device identifiers and names, paths, and screen contents are also
-  excluded. The log is an owner-only regular file (mode `0600`). Before
+  device identifiers and names, paths, and screen contents are excluded.
+  The log is an owner-only regular file (mode `0600`). Before
   a new line would bring it over 1 MiB, the daemon moves the current file
   to `actions.jsonl.1`, replacing the previous copy, and creates a new
   owner-only log. A write or rotation failure returns `log_failed` and
@@ -494,8 +498,8 @@ The controller sends real input to a real device. It fails closed.
   agent's model runs elsewhere. That choice belongs to the person running
   the agent.
 
-The existing rules in [Protocol security](ProtocolSecurity.md) apply
-unchanged, including what is never persisted and what diagnostics may hold.
+See [Protocol security](ProtocolSecurity.md) for the diagnostics rules
+and the local action log exception.
 
 ## Testing
 
@@ -554,8 +558,6 @@ Each step is one reviewable pull request with its tests and documentation.
   daemon has nobody to answer that prompt.
 - Can the controller tell that the target is locked, so input can be refused
   then unless explicitly allowed?
-- Should the local action log record touch coordinates? That would require
-  an explicit exception in the protocol-security rules.
 - How fast and how reliable is typing long text, and how do other keyboard
   layouts behave?
 - Is an element tree reachable over the developer tunnel without an app on

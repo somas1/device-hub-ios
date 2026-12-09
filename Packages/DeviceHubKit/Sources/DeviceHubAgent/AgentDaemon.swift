@@ -16,6 +16,7 @@ public actor AgentDaemon {
     package static let actionRateRange = 1 ... 100
 
     private let maxActionsPerSecond: Int
+    private let logCoordinates: Bool
     private let recordAction: @Sendable (AgentAction) throws -> Void
     private let client: DeviceHubClient
     private let discoveryWait: Duration
@@ -44,6 +45,7 @@ public actor AgentDaemon {
     /// `canSend` checks whether the transport can translate a key and its
     /// modifiers. Without it, keyboard requests fail closed.
     /// `allowsDevice` checks the current allowlist. Its default denies all devices.
+    /// `logCoordinates` includes the requested screenshot pixels in touch action records when enabled.
     /// `recordAction` must write a redacted record before any input can be sent.
     /// Its default refuses all input requests.
     public init(
@@ -55,6 +57,7 @@ public actor AgentDaemon {
         canSend: @escaping @Sendable (DeviceKey, KeyModifiers) -> Bool = { _, _ in false },
         allowsDevice: @escaping @Sendable (DeviceID) -> Bool = { _ in false },
         maxActionsPerSecond: Int = AgentDaemon.defaultMaxActionsPerSecond,
+        logCoordinates: Bool = false,
         recordAction: @escaping @Sendable (AgentAction) throws -> Void = { _ in
             throw AgentError(.logFailed)
         },
@@ -62,6 +65,7 @@ public actor AgentDaemon {
     ) {
         self.client = client
         self.maxActionsPerSecond = maxActionsPerSecond
+        self.logCoordinates = logCoordinates
         self.recordAction = recordAction
         self.discoveryWait = discoveryWait
         self.now = now
@@ -219,7 +223,17 @@ public actor AgentDaemon {
     }
 
     private func handle(_ request: AgentRequest, for device: DeviceID) async throws -> AgentReply {
-        let admission = AgentInputAdmission(verb: request.verb, rateLimit: maxActionsPerSecond, record: recordAction)
+        let coordinates: [AgentNumber: Int]?
+        switch request.verb {
+        case .tap, .swipe, .drag:
+            let required = request.verb.numbers.required
+            coordinates = logCoordinates ? request.numbers.filter { required.contains($0.key) } : nil
+        default:
+            coordinates = nil
+        }
+        let admission = AgentInputAdmission(
+            verb: request.verb, coordinates: coordinates, rateLimit: maxActionsPerSecond, record: recordAction
+        )
         switch request.verb {
         case .devices:
             throw AgentError(.badRequest)

@@ -181,6 +181,7 @@ struct AgentDaemonTests {
     func makeDaemon(
         discoveryWait: Duration = .seconds(5),
         canSend: @escaping @Sendable (DeviceKey, KeyModifiers) -> Bool = { _, _ in true },
+        recordAction: @escaping @Sendable (AgentAction) throws -> Void = { _ in },
         now: @escaping @Sendable () -> Date = { Date() }
     ) -> AgentDaemon {
         AgentDaemon(
@@ -189,7 +190,7 @@ struct AgentDaemonTests {
             saveImage: { [saved] in try saved.save($0, $1) },
             canSend: canSend,
             allowsDevice: { _ in true },
-            recordAction: { _ in },
+            recordAction: recordAction,
             now: now
         )
     }
