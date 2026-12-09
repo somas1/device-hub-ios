@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds Sources/DeviceHubLive and the dh-agent tool for macOS, runs the
-# boundary tests on this Mac, and launches the tool once.
+# boundary tests on this Mac, and checks the built tool.
 # No simulator and no device are involved.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -113,3 +113,31 @@ if (( SERVE_READY != 1 || SERVE_STATUS != 0 || SOCKET_LEFT != 0 )) \
   exit 1
 fi
 echo "dh-agent launch and signal checks passed."
+
+# MCP tool discovery works with no daemon running and exits on stdin EOF.
+MCP_SOCKET_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/dh-agent-mcp-check.XXXXXX")"
+set +e
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke-test","version":"1"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+  | DH_AGENT_SOCKET_DIRECTORY="$MCP_SOCKET_DIRECTORY" "$TOOL" mcp \
+    >"$RUN_DIRECTORY/mcp.out" 2>"$RUN_DIRECTORY/mcp.err"
+MCP_STATUS=$?
+set -e
+rmdir "$MCP_SOCKET_DIRECTORY"
+if (( MCP_STATUS != 0 )) || [[ -s "$RUN_DIRECTORY/mcp.err" ]]; then
+  echo "dh-agent mcp did not exit cleanly with empty stderr (exit $MCP_STATUS)." >&2
+  exit 1
+fi
+python3 - "$RUN_DIRECTORY/mcp.out" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as output:
+    lines = output.readlines()
+assert len(lines) == 2 and all(line.endswith("\n") for line in lines), "Expected two MCP reply lines"
+initialized, listed = map(json.loads, lines)
+assert initialized["id"] == 1 and initialized["result"]["protocolVersion"] == "2025-06-18"
+assert listed["id"] == 2 and len(listed["result"]["tools"]) == 12, "Expected 12 MCP tools"
+PYTHON
+echo "dh-agent MCP check passed."

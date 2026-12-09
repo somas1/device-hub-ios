@@ -153,8 +153,8 @@ public enum AgentNumber: String, CaseIterable, Sendable {
     case holdMs = "hold_ms"
 }
 
-private extension AgentVerb {
-    /// Numbers the verb needs, and numbers it merely accepts.
+package extension AgentVerb {
+    /// Numbers the verb needs and accepts, shared by socket decoding and MCP schemas.
     var numbers: (required: Set<AgentNumber>, optional: Set<AgentNumber>) {
         switch self {
         case .devices, .connect, .disconnect, .status, .release, .type, .key, .button: ([], [])

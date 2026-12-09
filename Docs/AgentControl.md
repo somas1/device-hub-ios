@@ -1,10 +1,12 @@
 # Agent control
 
-**In progress.** The tree includes `dh-agent pair` and `dh-agent serve`.
+**In progress.** The tree includes `dh-agent pair`, `dh-agent serve`, and
+`dh-agent mcp`.
 The `devices`, `connect`, `disconnect`, `status`, `release`, `screenshot`,
 `tap`, `swipe`, `drag`, `type`, `key`, and `button` commands reach the daemon
 over its socket. A tap, a swipe, `type`, and `key` have each been run once on
 one iPad. `drag` and `button` have not been tried on a device.
+`mcp` has not been tried with a device.
 See [Order of work](#order-of-work) for the remaining steps.
 
 ## Goal
@@ -103,11 +105,11 @@ agent (Claude Code, Codex, a script)
   [safety model](#safety-model); and `AgentDaemon`, which answers requests
   one at a time and owns the sessions of every device.
 - **`DeviceHubAgentShell`** is a second package target for the parts that
-  touch the system: the Unix socket server and client, and the command line
-  (`AgentTool`). It lives in the package so that `mise run test:swift` tests
-  it in a temporary directory. `AgentLiveClient` there holds what differs
-  from the app's transport: the controller's own Keychain item, and
-  diagnostics that stay in memory.
+  touch the system: the Unix socket server and client, the command line
+  (`AgentTool`), and the stdio MCP adapter. It lives in the package so that
+  `mise run test:swift` can test it in a temporary directory.
+  `AgentLiveClient` gives the controller its own Keychain item and keeps
+  diagnostics in memory.
 - **`dh-agent`** is a macOS tool target in `project.yml`. It is the process
   around `AgentTool`: signals in, JSON lines out, and composition of the
   live client. It links the Mac build of `Sources/DeviceHubLive` and the
@@ -124,11 +126,13 @@ enforced. A CLI that opened a session per command could do neither.
 
 ## Commands
 
-Every command prints one JSON object as its result and exits `0` on
-success. On failure it prints
-`{"ok": false, "error": {"code": …, "message": …}}` and exits non-zero.
+Outside MCP mode, commands print one JSON object as their result and exit
+`0` on success. On failure they print
+`{"ok": false, "error": {"code": …, "message": …}}` and exit with a nonzero
+status.
 Error codes are a fixed list; messages never contain typed text, screen
-contents, or addresses. Only `pair` prints anything before its result.
+contents, or addresses. Only `pair` prints progress before its result.
+The `mcp` command streams [MCP replies](#mcp-tools) until stdin closes.
 
 | Command | Effect |
 | --- | --- |
@@ -137,6 +141,7 @@ contents, or addresses. Only `pair` prints anything before its result.
 | `dh-agent disconnect [--device ID]` | Release input, then close the device's session. |
 | `dh-agent devices` | List paired devices and whether the network shows each one now. Whether a device is allowed comes with the allowlist. |
 | `dh-agent pair` | Run one explicit pairing attempt and print the code to enter on the target. See [Pairing and identity](#pairing-and-identity). |
+| `dh-agent mcp` | Serve MCP over standard input and output. |
 | `dh-agent status [--device ID]` | Report session phase and whether input is enabled. |
 | `dh-agent screenshot [--device ID] [--max-width N]` | Write the current upright image as a PNG and report its path, width, height, orientation, and the frame's age. |
 | `dh-agent tap X Y [--device ID]` | Touch down, then up, at one point. |
@@ -241,29 +246,51 @@ from the transport's own fixed list of errors, for example
 
 ### MCP tools
 
-The planned `dh-agent mcp` will speak JSON-RPC 2.0 over standard input and
-output and implement `initialize`, `tools/list`, and `tools/call`. It will
-use the same daemon as the CLI. The planned tool names and inputs follow.
+`dh-agent mcp` speaks [JSON-RPC 2.0 over stdio][mcp-stdio], one UTF-8 JSON
+object per line. It handles `initialize`, `ping`, `tools/list`, and
+`tools/call`. Notifications such as `notifications/initialized` receive no
+reply. The process exits with status `0` at end of input.
+It supports MCP versions `2025-06-18`, `2025-03-26`, and `2024-11-05`.
+It returns the client's version if supported and otherwise offers
+`2025-06-18`.
+
+Each valid tool call sends one request to the same daemon as the CLI.
+The daemon owns the device sessions and access to the pairing store.
+Tool schemas use the socket field names and reject undeclared arguments.
+In the table, `?` marks an optional field and `device` is a string ID.
 
 | Tool | Input |
 | --- | --- |
 | `devices` | none |
+| `connect` | `device?` (pass the ID from `devices` to open a session) |
+| `disconnect` | `device?` |
 | `status` | `device?` |
+| `release` | `device?` |
 | `screenshot` | `device?`, `max_width?` (integer) |
 | `tap` | `device?`, `x`, `y` (integers) |
-| `swipe` | `device?`, `x1`, `y1`, `x2`, `y2`, `duration_ms?` |
-| `drag` | `device?`, `x1`, `y1`, `x2`, `y2`, `duration_ms?`, `hold_ms?` |
-| `type` | `device?`, `text` (string of 1 to 2000 characters) |
-| `key` | `device?`, `name` (named key or single character), `modifiers?` (array of `cmd`, `ctrl`, `opt`, `shift`) |
+| `swipe` | `device?`, `x1`, `y1`, `x2`, `y2`, `duration_ms?` (integers) |
+| `drag` | `device?`, `x1`, `y1`, `x2`, `y2`, `duration_ms?`, `hold_ms?` (integers) |
+| `type` | `device?`, `text` (string of 1 to 2000 US-layout characters) |
+| `key` | `device?`, `key` (named key or single character), `mods?` (array of `cmd`, `ctrl`, `opt`, `shift`) |
 | `button` | `device?`, `name` (one of the six button names) |
-| `release` | `device?` |
 
-`screenshot` returns the image as MCP image content plus its width, height,
-and orientation as text. Pairing is deliberately not an MCP tool: it needs a
-person at the target to type a code, so it stays a CLI command.
+`screenshot` returns a PNG image and a text item with its width, height,
+orientation, and frame age. The server defaults `max_width` to `1024`
+pixels to limit the image sent to the model. Touch coordinates use pixels
+of that returned image. Take a new screenshot after `stale_screenshot`.
+The PNG path stays local to the controller. `devices` and `status` return
+the daemon reply as compact JSON in one text item. Other successful tools
+return one text item with `ok`.
 
-The three MCP methods are small enough to implement directly; the design
-adds no MCP library dependency.
+An unknown tool, a missing required field, or an undeclared argument returns
+JSON-RPC error `-32602`. The daemon validates argument values. A daemon
+error or a failure to reach it returns a tool result with `isError: true`
+and one text item with the fixed controller error code and message.
+
+Pair devices with the CLI command `pair`, then start the daemon with `serve`.
+For client configuration, see [Use the Mac controller from an AI coding agent](../README.md#use-the-mac-controller-from-an-ai-coding-agent).
+
+[mcp-stdio]: https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#stdio
 
 ## Screenshots
 
@@ -295,7 +322,8 @@ Images are written to `screenshots` inside the daemon's owner-only
 directory, one owner-only file per device. Each is replaced by the next
 screenshot of the same device. The directory is removed when the daemon
 starts and when it stops, so nothing is left by a daemon that was killed.
-Images are never logged, and a reply carries the path, never the pixels.
+Images are never logged. The daemon's socket reply carries the path.
+The MCP server reads the PNG and sends it to the client as image content.
 
 ## Coordinates
 
@@ -304,7 +332,10 @@ An agent names a point by its pixel in the last screenshot it was given.
 
 The daemon remembers the image size, native panel size, orientation, and
 connection generation of the last screenshot it returned for each device.
-It uses the image as the viewport for `RemoteCoordinateMapper`, the app's
+CLI and MCP clients share this screenshot state and file. Use one client at a
+time for screenshots and touches on a device so another capture cannot replace
+the image or its geometry between those actions.
+The daemon uses the image as the viewport for `RemoteCoordinateMapper`, the app's
 touch transform for all four orientations. A screenshot scaled with
 `--max-width` still maps across the whole panel.
 
@@ -436,9 +467,10 @@ unchanged, including what is never persisted and what diagnostics may hold.
   `DeviceHubClient`: request decoding, coordinate mapping in all four
   orientations, the typing plan, gating, no-replay, release on every exit
   path, the allowlist, the rate limit, and the action log's contents.
-- The socket and the MCP server are tested against a stub daemon in a
-  temporary directory, including malformed input, a wrong user, and an
-  unknown version.
+- Socket tests cover permissions, peer identity, and framing. MCP tests
+  cover JSON-RPC messages, tool schemas and requests, error mapping, and
+  screenshot privacy. An integration test runs the MCP command loop against
+  a local daemon with a fake transport.
 - The Rust suite must pass unchanged on the new macOS target.
 - The iOS app's tests, snapshots, and build must be unaffected.
 - Fixtures are synthetic. No test needs a device.
@@ -471,8 +503,8 @@ Each step is one reviewable pull request with its tests and documentation.
 - **Normalized coordinates in the API.** Rejected: models report positions
   in the pixels of the image they were shown, and converting in the client
   invites mistakes after a rotation.
-- **An MCP library.** Rejected for now: three methods do not justify a new
-  dependency.
+- **An MCP library.** The stdio adapter implements the required messages
+  with Foundation and adds no dependency.
 
 ## Open questions
 
