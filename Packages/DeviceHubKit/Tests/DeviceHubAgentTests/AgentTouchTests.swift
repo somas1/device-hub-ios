@@ -1,6 +1,7 @@
 import DeviceHubAgent
 import DeviceHubCore
 import Foundation
+import Synchronization
 import Testing
 
 struct AgentTouchMapTests {
@@ -339,6 +340,25 @@ struct AgentTouchTests {
 }
 
 extension AgentDaemonTests {
+    @Test
+    func aDefaultDaemonRecordsOnlyTheTimeAndVerbOfATap() async throws {
+        let records = Mutex<[Data]>([])
+        let daemon = makeDaemon(recordAction: { action in
+            let encoded = try JSONEncoder().encode(action)
+            records.withLock { $0.append(encoded) }
+        })
+        try await connectReadyWithScreenshot(daemon)
+        let reply = await ask(daemon, #"{"v":1,"verb":"tap","x":1,"y":2}"#)
+        await daemon.stop()
+
+        #expect(reply == #"{"ok":true}"#)
+        let lines = records.withLock { $0 }
+        try #require(lines.count == 1)
+        let row = try #require(JSONSerialization.jsonObject(with: lines[0]) as? [String: Any])
+        #expect(Set(row.keys) == ["time", "verb"])
+        #expect(row["verb"] as? String == "tap")
+    }
+
     @Test
     func aFailedReplacementScreenshotKeepsTheLastDeliveredBasis() async throws {
         let daemon = makeDaemon()

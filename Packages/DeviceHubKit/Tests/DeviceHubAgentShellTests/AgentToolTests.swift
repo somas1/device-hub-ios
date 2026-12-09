@@ -66,9 +66,9 @@ private func syntheticFrame(generation: UUID) -> RemoteDisplayFrame {
 private struct ClientUnavailable: Error {}
 
 struct AgentToolTests {
-    private let location = makeSocketLocation()
+    let location = makeSocketLocation()
     private let log = TransportLog()
-    private let stop = AsyncStream<Void>.makeStream()
+    let stop = AsyncStream<Void>.makeStream()
     private let pairing = AsyncThrowingStream<PairingEvent, Error>.makeStream()
     private let progress = Lines()
 
@@ -118,7 +118,7 @@ struct AgentToolTests {
         return client
     }
 
-    private func run(
+    func run(
         _ arguments: [String],
         client: (@Sendable () async throws -> DeviceHubClient)? = nil
     ) async -> (String, Int32) {
@@ -146,7 +146,7 @@ struct AgentToolTests {
         Issue.record("the transport was never asked to \(entry)")
     }
 
-    private func failure(
+    func failure(
         _ code: AgentErrorCode,
         reason: DeviceHubError? = nil
     ) -> String {

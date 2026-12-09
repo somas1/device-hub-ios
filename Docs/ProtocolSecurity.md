@@ -227,3 +227,7 @@ Public configuration contains no endpoint or upload credential.
 Diagnostics never include PINs, controller or peer secrets, pair records, PSKs,
 packets, unredacted IP, MAC, or host addresses, screenshots, frames, screen
 contents, keystrokes, touch coordinates, or arbitrary free-form payloads.
+
+The Mac controller's action log may hold touch coordinates only when its
+operator starts the daemon with `--log-coordinates`. This owner-only log stays
+on the Mac, is never uploaded, and is outside remote diagnostics.

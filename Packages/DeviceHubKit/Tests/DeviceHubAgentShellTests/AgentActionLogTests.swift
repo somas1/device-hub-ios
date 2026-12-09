@@ -72,7 +72,7 @@ struct AgentActionLogTests {
         )
     }
 
-    private func withReadyDaemon(_ test: () async throws -> Void) async throws {
+    private func withReadyDaemon(arguments: [String] = [], _ test: () async throws -> Void) async throws {
         let files = FileManager.default
         try files.createDirectory(at: location.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: location.directory) }
@@ -81,7 +81,7 @@ struct AgentActionLogTests {
         try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: allowlist.path)
         let stop = AsyncStream<Void>.makeStream()
         let serving = Task {
-            await AgentTool.run(arguments: ["serve"], location: location, client: { readyClient() }, stop: stop.stream)
+            await AgentTool.run(arguments: ["serve"] + arguments, location: location, client: { readyClient() }, stop: stop.stream)
         }
         do {
             var status = await issue("status", "--device", device.rawValue)
@@ -168,6 +168,83 @@ struct AgentActionLogTests {
             #expect(String(bytes: result.output, encoding: .utf8)?.contains(#""code":"log_failed""#) == true)
             #expect(await observations.atSend.isEmpty)
             #expect(await issue("release").exitCode == 0)
+        }
+    }
+
+    @Test
+    func optedInTouchesLogRequestPixelsBeforeSending() async throws {
+        try await withReadyDaemon(arguments: ["--log-coordinates"]) {
+            try #require(await issue("screenshot", "--max-width", "200").exitCode == 0)
+            try #require(await issue("tap", "171", "119").exitCode == 0)
+            try #require(await issue("swipe", "11", "23", "32", "46", "--ms", "1").exitCode == 0)
+            try #require(await issue("drag", "51", "62", "73", "84", "--ms", "1", "--hold-ms", "1").exitCode == 0)
+
+            let snapshots = await observations.atSend
+            let firstSend = snapshots.first ?? nil
+            let data = try Data(contentsOf: logURL)
+            #expect(data.last == 0x0A)
+            let lines = data.split(separator: 0x0A)
+            try #require(lines.count == 3)
+            #expect(firstSend == Data(lines[0]) + Data([0x0A]))
+            let expected = [
+                ["x": 171, "y": 119],
+                ["x1": 11, "y1": 23, "x2": 32, "y2": 46],
+                ["x1": 51, "y1": 62, "x2": 73, "y2": 84]
+            ]
+            for (index, verb) in ["tap", "swipe", "drag"].enumerated() {
+                let row = try #require(JSONSerialization.jsonObject(with: Data(lines[index])) as? [String: Any])
+                #expect(Set(row.keys) == Set(expected[index].keys).union(["time", "verb"]))
+                #expect(row["verb"] as? String == verb)
+                #expect(row["time"] is String)
+                for (key, value) in expected[index] {
+                    #expect(row[key] as? Int == value)
+                }
+            }
+            #expect(try permissions(logURL) == 0o600)
+        }
+    }
+
+    @Test
+    func optedInKeyboardAndButtonActionsStillLogOnlyTimeAndVerb() async throws {
+        try await withReadyDaemon(arguments: ["--log-coordinates"]) {
+            try #require(await issue("type", "ab").exitCode == 0)
+            try #require(await issue("key", "escape", "--mods", "cmd").exitCode == 0)
+            try #require(await issue("button", "volume-down").exitCode == 0)
+
+            let rows = try Data(contentsOf: logURL).split(separator: 0x0A).map {
+                try #require(JSONSerialization.jsonObject(with: Data($0)) as? [String: Any])
+            }
+            #expect(rows.compactMap { $0["verb"] as? String } == ["type", "key", "button"])
+            for row in rows {
+                #expect(Set(row.keys) == ["time", "verb"])
+            }
+        }
+    }
+
+    @Test
+    func optedInRefusedTouchesWriteNothingAndSendNothing() async throws {
+        try await withReadyDaemon(arguments: ["--log-coordinates"]) {
+            let missing = await issue("tap", "1", "2")
+            #expect(missing.exitCode == 1)
+            #expect(String(bytes: missing.output, encoding: .utf8)?.contains(#""code":"no_screenshot""#) == true)
+            try #require(await issue("screenshot").exitCode == 0)
+            let outside = await issue("tap", "400", "2")
+            #expect(outside.exitCode == 1)
+            #expect(String(bytes: outside.output, encoding: .utf8)?.contains(#""code":"out_of_bounds""#) == true)
+            #expect(!FileManager.default.fileExists(atPath: logURL.path))
+            #expect(await observations.atSend.isEmpty)
+        }
+    }
+
+    @Test
+    func optedInLogFailureRefusesATapWithoutSending() async throws {
+        try await withReadyDaemon(arguments: ["--log-coordinates"]) {
+            try #require(await issue("screenshot").exitCode == 0)
+            try FileManager.default.createDirectory(at: logURL, withIntermediateDirectories: false)
+            let result = await issue("tap", "1", "2")
+            #expect(result.exitCode == 1)
+            #expect(String(bytes: result.output, encoding: .utf8)?.contains(#""code":"log_failed""#) == true)
+            #expect(await observations.atSend.isEmpty)
         }
     }
 

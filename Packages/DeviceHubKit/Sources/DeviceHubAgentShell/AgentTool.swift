@@ -5,7 +5,7 @@ import Foundation
 
 /// What one `dh-agent` command line asks for.
 private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, CustomStringConvertible {
-    case serve(idleSeconds: Int, maxActionsPerSecond: Int)
+    case serve(idleSeconds: Int, maxActionsPerSecond: Int, logCoordinates: Bool)
     case pair
     case editAllowlist(String, allow: Bool)
     case mcp
@@ -17,10 +17,11 @@ private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, Cust
         guard let name = rest.popFirst() else {
             throw AgentError(.badRequest)
         }
+        let coordinateFlag = "--log-coordinates"
         if name == "allow" || name == "deny" {
             guard
                 let device = rest.first, rest.count == 1,
-                !device.isEmpty, !device.contains(where: \.isNewline)
+                device != coordinateFlag, !device.isEmpty, !device.contains(where: \.isNewline)
             else {
                 throw AgentError(.badRequest)
             }
@@ -31,10 +32,18 @@ private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, Cust
         rest = rest.dropFirst(positional.count)
         var request = try Self.positionalFields(positional, for: name)
         var options: [String: String] = [:]
+        var logCoordinates = false
         while let flag = rest.popFirst() {
+            if flag == coordinateFlag {
+                guard name == "serve", !logCoordinates else {
+                    throw AgentError(.badRequest)
+                }
+                logCoordinates = true
+                continue
+            }
             guard
                 flag.hasPrefix("--"),
-                let value = rest.popFirst(),
+                let value = rest.popFirst(), value != coordinateFlag,
                 options.updateValue(value, forKey: String(flag.dropFirst(2))) == nil
             else {
                 throw AgentError(.badRequest)
@@ -50,7 +59,7 @@ private enum AgentCommand: CustomDebugStringConvertible, CustomReflectable, Cust
             else {
                 throw AgentError(.badRequest)
             }
-            self = .serve(idleSeconds: seconds, maxActionsPerSecond: rate)
+            self = .serve(idleSeconds: seconds, maxActionsPerSecond: rate, logCoordinates: logCoordinates)
             return
         }
         if name == "pair" || name == "mcp" {
@@ -165,10 +174,11 @@ public enum AgentTool {
     ) async -> Result {
         do {
             switch try AgentCommand(arguments: arguments) {
-            case let .serve(idleSeconds, maxActionsPerSecond):
+            case let .serve(idleSeconds, maxActionsPerSecond, logCoordinates):
                 try await serve(
                     idleSeconds: idleSeconds,
                     maxActionsPerSecond: maxActionsPerSecond,
+                    logCoordinates: logCoordinates,
                     location: location,
                     client: client,
                     stop: stop
@@ -262,6 +272,7 @@ public enum AgentTool {
     private static func serve(
         idleSeconds: Int,
         maxActionsPerSecond: Int,
+        logCoordinates: Bool,
         location: AgentSocketLocation,
         client: @escaping @Sendable () async throws -> DeviceHubClient,
         stop: AsyncStream<Void>
@@ -277,6 +288,7 @@ public enum AgentTool {
             canSend: AgentKeyboardAdapter.canSend,
             allowsDevice: AgentAllowlist(location: location).allows,
             maxActionsPerSecond: maxActionsPerSecond,
+            logCoordinates: logCoordinates,
             recordAction: AgentActionLog(location: location).append
         )
         let server = try AgentSocketServer(location: location) {
