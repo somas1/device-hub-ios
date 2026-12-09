@@ -94,14 +94,37 @@ public struct AgentError: Error, Equatable, Sendable {
     /// Why the transport failed, when it said. A closed list like the code.
     public let reason: DeviceHubError?
     private var usage: String?
+    private var isStoreTimeout = false
 
     public var message: String {
-        usage ?? code.message
+        if isStoreTimeout {
+            return "The pairing store did not answer. macOS may be showing a Keychain permission prompt on this Mac's screen. "
+                + "Choose Always Allow and try again."
+        }
+        return usage ?? code.message
     }
 
     public init(_ code: AgentErrorCode, reason: DeviceHubError? = nil) {
         self.code = code
         self.reason = reason
+    }
+
+    static var storeTimeout: Self {
+        var error = Self(.storeUnavailable)
+        error.isStoreTimeout = true
+        return error
+    }
+
+    var wireReason: String? {
+        if isStoreTimeout {
+            return "store_timeout"
+        }
+        // `incorrectPairingCode` is written `incorrect_pairing_code`.
+        return reason.map {
+            String(describing: $0).reduce(into: "") {
+                $0 += $1.isUppercase ? "_" + $1.lowercased() : String($1)
+            }
+        }
     }
 
     package static var buttonUsage: Self {
@@ -407,12 +430,7 @@ public enum AgentReply: Equatable, Sendable {
             }
         case let .failure(error):
             var failure = ["code": error.code.rawValue, "message": error.message]
-            // `incorrectPairingCode` is written `incorrect_pairing_code`.
-            failure["reason"] = error.reason.map {
-                String(describing: $0).reduce(into: "") {
-                    $0 += $1.isUppercase ? "_" + $1.lowercased() : String($1)
-                }
-            }
+            failure["reason"] = error.wireReason
             object["ok"] = false
             object["error"] = failure
         }

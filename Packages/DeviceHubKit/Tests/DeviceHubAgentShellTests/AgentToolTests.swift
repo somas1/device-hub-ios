@@ -8,7 +8,7 @@ import Synchronization
 import Testing
 
 /// Records what the fake transport was asked to do, in order.
-private actor TransportLog {
+actor TransportLog {
     private(set) var entries: [String] = []
 
     func record(_ entry: String) {
@@ -67,14 +67,14 @@ private struct ClientUnavailable: Error {}
 
 struct AgentToolTests {
     let location = makeSocketLocation()
-    private let log = TransportLog()
+    let log = TransportLog()
     let stop = AsyncStream<Void>.makeStream()
     private let pairing = AsyncThrowingStream<PairingEvent, Error>.makeStream()
     private let progress = Lines()
 
     /// A fake transport: sessions that record what they are asked, and one
     /// pairing attempt the test drives by hand.
-    private func makeClient() -> DeviceHubClient {
+    func makeClient() -> DeviceHubClient {
         var client = DeviceHubClient()
         client.connect = { [log] deviceID in
             await log.record("connect")
@@ -136,7 +136,7 @@ struct AgentToolTests {
         await run(arguments)
     }
 
-    private func logged(_ entry: String) async throws {
+    func logged(_ entry: String) async throws {
         for _ in 0 ..< 2000 {
             if await log.entries.contains(entry) {
                 return
@@ -154,12 +154,12 @@ struct AgentToolTests {
         return String(bytes: line, encoding: .utf8) ?? ""
     }
 
-    /// Starts `serve` and returns once its socket accepts requests.
-    private func startServing(
+    /// Seeds policy directly, starts `serve`, and returns once the socket accepts requests.
+    func startServing(
         allowed: [String] = ["a", "b"],
+        client: (@Sendable () async throws -> DeviceHubClient)? = nil,
         _ arguments: String...
     ) async throws -> Task<(String, Int32), Never> {
-        // Seed the real shell's policy file without depending on the edit commands.
         if !allowed.isEmpty {
             let fileManager = FileManager.default
             try fileManager.createDirectory(at: location.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -167,7 +167,7 @@ struct AgentToolTests {
             try Data(allowed.joined(separator: "\n").utf8).write(to: list)
             try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: list.path)
         }
-        let serving = Task { await run(["serve"] + arguments) }
+        let serving = Task { await run(["serve"] + arguments, client: client) }
         for _ in 0 ..< 2000 {
             let status = await run("status", "--device", "a")
             if status.1 == 0 || status.0.contains(#""code":"not_allowed""#) {
