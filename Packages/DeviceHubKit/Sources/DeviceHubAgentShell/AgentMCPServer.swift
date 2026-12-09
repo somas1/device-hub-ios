@@ -221,7 +221,7 @@ enum AgentMCPServer {
             case .devices: "List paired devices with reachability and whether each is allowed. Use an allowed ID with connect."
             case .connect: "Open a session for the paired device identified by device."
             case .disconnect: "Release input and close the device's session."
-            case .status: "Report the session phase and whether the device is ready for input."
+            case .status: "Report the session phase, whether the device is ready for input, and the last close reason when available."
             case .release: "Release all held touches, keys, and buttons."
             case .screenshot: "Get an upright PNG for choosing touch coordinates. max_width defaults to \(screenshotWidth) pixels."
             case .tap: "Tap at (x, y). " + coordinates

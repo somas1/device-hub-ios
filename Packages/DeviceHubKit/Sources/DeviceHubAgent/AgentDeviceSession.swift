@@ -33,6 +33,7 @@ public actor AgentDeviceSession {
     private var acceptedActions: [Date] = []
     private var isStarting = false
     private var open: Open?
+    private var closeReason: AgentDeviceStatus.CloseReason?
     /// Geometry only. Retain it across connections so old coordinates are stale.
     private var basis: AgentScreenshotBasis?
     private var basisIsStale = false
@@ -68,15 +69,17 @@ public actor AgentDeviceSession {
             throw AgentError(.connectionFailed, reason: error as? DeviceHubError)
         }
         let observer = Task { [weak self] in
+            let error: DeviceHubError?
             do {
                 for try await update in session.events {
                     await self?.apply(update, from: session.id)
                 }
-            } catch {
-                // A failed stream is an ended session; the cause stays in
-                // the transport's own diagnostics.
+                error = nil
+            } catch let streamError {
+                error = streamError as? DeviceHubError
             }
-            await self?.close(session.id)
+            guard !Task.isCancelled else { return }
+            await self?.close(session.id, reason: .transport(error))
         }
         // The transport reports a decoded frame only on the frame stream,
         // never as a session event, so the input gate learns of it here.
@@ -94,6 +97,7 @@ public actor AgentDeviceSession {
                 generation: SessionGeneration(rawValue: session.id.rawValue)
             )
         )
+        closeReason = nil
         basisIsStale = basis != nil
     }
 
@@ -106,7 +110,8 @@ public actor AgentDeviceSession {
             return AgentDeviceStatus(
                 phase: .disconnected,
                 inputEnabled: false,
-                frameAgeMilliseconds: nil
+                frameAgeMilliseconds: nil,
+                closeReason: closeReason
             )
         }
         let time = now()
@@ -354,7 +359,7 @@ public actor AgentDeviceSession {
 
     /// Releases input, then disconnects. Safe to call more than once.
     public func stop() async {
-        await close(open?.session.id)
+        await close(open?.session.id, reason: .requested)
     }
 
     private static func acceptsInput(
@@ -392,13 +397,14 @@ public actor AgentDeviceSession {
             return
         }
         open?.state.apply(update)
-        if case .ended = open?.state.connection {
-            await close(id)
+        if case let .ended(error) = open?.state.connection {
+            await close(id, reason: .transport(error))
         }
     }
 
-    private func close(_ id: DeviceSessionID?) async {
+    private func close(_ id: DeviceSessionID?, reason: AgentDeviceStatus.CloseReason) async {
         if let current = open, current.session.id == id {
+            closeReason = reason
             open = nil
             current.observer.cancel()
             current.frameObserver.cancel()

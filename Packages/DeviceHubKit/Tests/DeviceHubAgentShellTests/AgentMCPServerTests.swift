@@ -217,6 +217,28 @@ struct AgentMCPServerTests {
         }
     }
 
+    @Test
+    func statusReturnsTheDaemonsCloseReason() async throws {
+        let daemon = AgentDaemon(client: AgentToolTests().makeClient(), allowsDevice: { _ in true })
+        let connect = Data(#"{"v":1,"verb":"connect","device":"a"}"#.utf8)
+        let disconnect = Data(#"{"v":1,"verb":"disconnect","device":"a"}"#.utf8)
+        #expect(await daemon.reply(to: connect) == .done)
+        #expect(await daemon.reply(to: disconnect) == .done)
+
+        let reply = try await answer(
+            #"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"status","arguments":{"device":"a"}}}"#,
+            send: { await daemon.reply(to: $0).line }
+        )
+        await daemon.stop()
+
+        let result = try #require(reply["result"] as? [String: Any])
+        #expect(result["isError"] as? Bool == false)
+        let content = try #require(result["content"] as? [[String: String]])
+        let status = try #require(content.first?["text"])
+        let fields = try JSONSerialization.jsonObject(with: Data(status.utf8)) as? NSDictionary
+        #expect(fields == ["close_reason": "requested", "input_enabled": false, "ok": true, "phase": "disconnected"] as NSDictionary)
+    }
+
     @Test(arguments: [
         #"{"name":"pair"}"#,
         #"{"name":"serve"}"#,

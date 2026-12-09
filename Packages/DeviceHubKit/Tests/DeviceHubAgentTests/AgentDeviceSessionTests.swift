@@ -352,6 +352,7 @@ struct AgentDeviceSessionTests {
 
         await harness.session.stop()
 
+        #expect(await AgentReply.status(harness.session.status()).line == closedLine("requested"))
         #expect(
             await harness.log.entries
                 == [.connect, .command(.releaseAllInput), .disconnect]
@@ -391,10 +392,54 @@ struct AgentDeviceSessionTests {
         // returns once its release and disconnect have finished.
         await harness.session.stop()
 
+        #expect(await AgentReply.status(harness.session.status()).line == closedLine("unknown"))
         #expect(
             await harness.log.entries
                 == [.connect, .command(.releaseAllInput), .disconnect]
         )
+    }
+
+    @Test(arguments: [
+        (DeviceHubError.connectionLost, "connection_lost"),
+        (.peerAuthenticationFailed, "peer_authentication_failed")
+    ])
+    func aTerminalEventReportsTheTransportError(error: DeviceHubError, reason: String) async throws {
+        let harness = SessionHarness()
+        try await harness.session.start()
+
+        harness.send(.ended(error))
+        try await harness.waitForStatus { $0.phase == .disconnected }
+        await harness.session.stop()
+
+        #expect(await AgentReply.status(harness.session.status()).line == closedLine(reason))
+    }
+
+    @Test
+    func aTerminalEventWithoutAnErrorReportsUnknown() async throws {
+        let harness = SessionHarness()
+        try await harness.session.start()
+
+        harness.send(.ended(nil))
+        try await harness.waitForStatus { $0.phase == .disconnected }
+        await harness.session.stop()
+
+        #expect(await AgentReply.status(harness.session.status()).line == closedLine("unknown"))
+    }
+
+    @Test
+    func aStreamThatThrowsReportsTheTransportError() async throws {
+        let harness = SessionHarness()
+        try await harness.session.start()
+
+        harness.events.continuation.finish(throwing: DeviceHubError.deviceBusy)
+        try await harness.waitForStatus { $0.phase == .disconnected }
+        await harness.session.stop()
+
+        #expect(await AgentReply.status(harness.session.status()).line == closedLine("device_busy"))
+    }
+
+    private func closedLine(_ reason: String) -> Data {
+        Data((#"{"close_reason":"\#(reason)","input_enabled":false,"ok":true,"phase":"disconnected"}"# + "\n").utf8)
     }
 
     @Test
