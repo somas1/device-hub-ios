@@ -563,15 +563,32 @@ Each step is one reviewable pull request with its tests and documentation.
 - **An MCP library.** The stdio adapter implements the required messages
   with Foundation and adds no dependency.
 
+## What device runs showed
+
+These were each seen by hand on one iPad or one iPhone. They are
+observations, not guarantees.
+
+- **A locked target looks connected.** After the lock button was pressed,
+  the session still reported `connected` with input enabled and kept
+  delivering frames, which were black. The controller has no signal that the
+  target is locked, so it cannot refuse input while locked. A caller can only
+  notice the black image.
+- **A target that another controller is viewing drops the newcomer.** While
+  another controller was showing the target's screen, a new session from
+  this controller reached `connecting` and was closed about three seconds
+  later, with no reason reported. When the other controller stopped viewing,
+  the same `connect` held.
+- **The same path works on iPhone.** Pairing, `connect`, `screenshot`,
+  `tap`, `swipe`, `type`, `key` and `button` worked unchanged on one iPhone
+  in portrait.
+
 ## Open questions
 
-- Does a target accept the app and the controller at the same time, and if
-  not, which session loses?
+- Which session loses when the controller is connected first and another
+  controller then starts viewing the same target?
 - Should later Keychain operations also time out if they raise a permission prompt?
-- Can the controller tell that the target is locked, so input can be refused
-  then unless explicitly allowed?
+- Should `status` say why a session closed?
 - How fast and how reliable is typing long text, and how do other keyboard
   layouts behave?
 - Is an element tree reachable over the developer tunnel without an app on
   the target?
-- Does the same path work unchanged on iPhone?
