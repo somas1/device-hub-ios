@@ -203,9 +203,10 @@ visible, typed failure rather than an implicit mounting flow.
   service TCP FINs, tunnel shutdown, and RemotePairing socket shutdown one
   shared three-second deadline, in that order. Screenshot completion uses the
   same connection close sequence. Teardown sends neither `stopmediastream`
-  nor `stopAll`. If another host owns an unknown media session, the app
-  reports Device Busy. The effect on a real target's sharing indicator is
-  unverified.
+  nor `stopAll`. A stop that names only this app's session UUID is intended
+  and not yet implemented; its request format is not established. If another
+  host owns an unknown media session, the app reports Device Busy. The effect
+  on a real target's sharing indicator is unverified.
 - A failed input release is reported as the redacted, user-visible
   `inputCleanupFailed` error, even when the session's public streams have
   already finished. Its copy says release is unconfirmed, not successful.
