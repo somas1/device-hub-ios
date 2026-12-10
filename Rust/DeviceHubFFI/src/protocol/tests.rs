@@ -9,6 +9,8 @@ use idevice::xpc::XPCObject;
 
 #[path = "tests/input.rs"]
 mod input_tests;
+#[path = "tests/teardown.rs"]
+mod teardown_tests;
 
 const MISSING_LIVE_TARGET: &str = "Live protocol verification requires an explicit target name.";
 const TEST_VIDEO_PAYLOAD_TYPE: u8 = 100;

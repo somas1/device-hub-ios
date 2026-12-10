@@ -57,8 +57,9 @@ Changing targets performs this sequence:
 1. Disable input immediately.
 2. Invalidate the current generation.
 3. Release held touches, buttons, keys, and modifiers.
-4. Cancel media and the userspace tunnel.
-5. Await bounded, idempotent teardown.
+4. Cancel media.
+5. Await bounded, idempotent teardown of the service streams, tunnel, and
+   RemotePairing connection, in that order.
 6. Clear the old image.
 7. Create the next generation.
 
@@ -125,6 +126,12 @@ input cleanup state and the session's event emitter, so it survives a later
 successful release, an interrupted cleanup future, and the suppression of
 terminal callbacks during cancel and free. A cleanup failure takes priority
 over an unrelated stream failure.
+
+After input cleanup, the Rust worker keeps its runtime alive under a separate
+three-second connection close deadline. The adapter drains the session's
+queued service FINs, then the worker shuts down the tunnel transport and
+the RemotePairing socket. Screenshot completion uses the same connection
+sequence. Finishing teardown leaves the existing input release outcome intact.
 
 Cancellation races the whole ready control loop, including awaited HID,
 orientation, and media-control writes. If input was opened, the worker still

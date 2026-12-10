@@ -29,7 +29,10 @@ use idevice::{
     tcp,
 };
 use socket2::{Domain, Protocol, Socket, Type};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    io::AsyncWrite,
+    net::{TcpListener, TcpStream},
+};
 
 use crate::{
     abi::{
@@ -49,10 +52,12 @@ use crate::{
 
 mod input;
 mod support;
+mod tunnel;
 mod video;
 
 use input::*;
 use support::*;
+use tunnel::SessionTunnel;
 use video::*;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
@@ -243,7 +248,7 @@ async fn run_remote(
     cancellation: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<(), PublicFailure> {
     emitter.phase(DhConnectionPhase::VerifyingPairing, DhSessionState::Running)?;
-    let stream = stage(
+    let mut stream = stage(
         CONNECT_TIMEOUT,
         PublicFailure::new(
             "remote_pairing_connect_failed",
@@ -254,7 +259,7 @@ async fn run_remote(
         TcpStream::connect(operation.service.endpoint),
     )
     .await?;
-    let socket = RpPairingSocket::new(stream);
+    let socket = RpPairingSocket::new(&mut stream);
     let mut pairing_file = operation
         .controller
         .pairing_file(Some(&operation.target.peer_alternate_irk));
@@ -354,6 +359,9 @@ async fn run_remote(
         connect_tls_psk_tunnel_native(tunnel_stream, client.encryption_key()),
     )
     .await?;
+    // Pair Verify and listener creation are finished. Keep their socket until
+    // the tunnel's inner services and transport have had a chance to close.
+    drop(client);
     let client_ip = parse_tunnel_ip(&tunnel.info.client_address)?;
     let server_ip = parse_tunnel_ip(&tunnel.info.server_address)?;
     if client_ip == server_ip || tunnel.info.mtu < MIN_IPV6_MTU || tunnel.info.server_rsd_port == 0
@@ -376,10 +384,12 @@ async fn run_remote(
             )
         })?;
     let rsd_port = tunnel.info.server_rsd_port;
-    let raw_stream = tunnel.into_inner();
-    let mut adapter = tcp::adapter::Adapter::new(Box::new(raw_stream), client_ip, server_ip);
-    adapter.set_mss(maximum_segment_size);
-    let mut adapter = adapter.to_async_handle();
+    let mut tunnel = SessionTunnel::new(
+        tunnel.into_inner(),
+        client_ip,
+        server_ip,
+        maximum_segment_size,
+    );
 
     emitter.phase(
         DhConnectionPhase::DiscoveringServices,
@@ -393,7 +403,7 @@ async fn run_remote(
             true,
             "Unable to connect through the userspace tunnel to RSD.",
         ),
-        adapter.connect(rsd_port),
+        tunnel.adapter.connect(rsd_port),
     )
     .await?;
     let mut handshake = stage(
@@ -415,50 +425,89 @@ async fn run_remote(
         DhConnectionPhase::PreparingDevice,
         DhSessionState::Connected,
     )?;
-    let readiness = verify_developer_readiness(&mut adapter, &mut handshake).await?;
+    let readiness = verify_developer_readiness(&mut tunnel.adapter, &mut handshake).await?;
 
-    match operation.mode {
-        RemoteMode::Screenshot => {
-            capture_screenshot(&readiness, &mut adapter, &mut handshake, &emitter).await?;
-            stage(
-                CONNECT_TIMEOUT,
-                PublicFailure::new(
-                    "tunnel_shutdown_failed",
-                    "session_teardown",
-                    true,
-                    "Unable to close the userspace tunnel cleanly.",
-                ),
-                adapter.close(),
-            )
-            .await?;
-            emitter.phase(DhConnectionPhase::Ready, DhSessionState::Completed)
-        }
-        RemoteMode::ControlStream => {
-            let cancellation = cancellation.ok_or_else(|| {
-                PublicFailure::new(
-                    "invalid_state",
-                    "control_stream",
-                    false,
-                    "A control stream requires an owned cancellation channel.",
-                )
-            })?;
-            require_control_services(&handshake)?;
-            capture_screenshot(&readiness, &mut adapter, &mut handshake, &emitter).await?;
+    run_prepared_remote(
+        operation.mode,
+        tunnel,
+        stream,
+        &readiness,
+        &mut handshake,
+        is_ipad,
+        &emitter,
+        &media,
+        controls,
+        cancellation,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_prepared_remote<T: idevice::ReadWrite + 'static>(
+    mode: RemoteMode,
+    mut tunnel: SessionTunnel<T>,
+    outer: impl AsyncWrite + Unpin,
+    readiness: &DeveloperReady,
+    handshake: &mut RsdHandshake,
+    is_ipad: bool,
+    emitter: &EventEmitter,
+    media: &MediaEmitter,
+    controls: ControlGate,
+    cancellation: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<(), PublicFailure> {
+    let result = async {
+        let live_cancellation = match mode {
+            RemoteMode::Screenshot => None,
+            RemoteMode::ControlStream => {
+                let cancellation = cancellation.ok_or_else(|| {
+                    PublicFailure::new(
+                        "invalid_state",
+                        "control_stream",
+                        false,
+                        "A control stream requires an owned cancellation channel.",
+                    )
+                })?;
+                require_control_services(handshake)?;
+                Some(cancellation)
+            }
+            RemoteMode::PairVerify => {
+                unreachable!("Pair Verify-only sessions complete before tunnel creation")
+            }
+        };
+        capture_screenshot(readiness, &mut tunnel.adapter, handshake, emitter).await?;
+        if let Some(cancellation) = live_cancellation {
             run_control_stream(
-                &mut adapter,
-                &mut handshake,
+                &mut tunnel.adapter,
+                handshake,
                 is_ipad,
-                &emitter,
-                &media,
+                emitter,
+                media,
                 controls,
                 cancellation,
             )
             .await
-        }
-        RemoteMode::PairVerify => {
-            unreachable!("Pair Verify-only sessions complete before tunnel creation")
+        } else {
+            Ok(())
         }
     }
+    .await;
+
+    let close_request = tunnel.close(outer).await;
+    result?;
+    if matches!(mode, RemoteMode::Screenshot) {
+        // Preserve the screenshot path's existing failure for a close
+        // request the adapter no longer accepts.
+        close_request.map_err(|_| {
+            PublicFailure::new(
+                "tunnel_shutdown_failed",
+                "session_teardown",
+                true,
+                "Unable to close the userspace tunnel cleanly.",
+            )
+        })?;
+        emitter.phase(DhConnectionPhase::Ready, DhSessionState::Completed)?;
+    }
+    Ok(())
 }
 
 /// Returns whether this native session owns durable M6 promotion.
