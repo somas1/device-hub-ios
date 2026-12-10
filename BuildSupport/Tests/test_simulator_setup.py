@@ -418,6 +418,69 @@ class SimulatorSetupTests(unittest.TestCase):
             ("--profile", str(self.profile_path)),
         )
 
+    def test_default_prefers_the_standard_phone_over_a_newer_two_screen_runtime(self) -> None:
+        runner = FakeCommandRunner(
+            runtimes=[
+                {
+                    "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
+                    "isAvailable": True,
+                    "supportedDeviceTypes": [
+                        {
+                            "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+                        }
+                    ],
+                },
+                {
+                    "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+                    "isAvailable": True,
+                    "supportedDeviceTypes": [
+                        {
+                            "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+                        }
+                    ],
+                },
+            ]
+        )
+
+        simulator_setup.prepare_task_simulator(
+            task_name="device-hub-test-app",
+            run_command=runner,
+        )
+
+        self.assertEqual(
+            runner.created_device_types,
+            ["com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"],
+        )
+        self.assertIn("com.apple.CoreSimulator.SimRuntime.iOS-27-0", [argument for call, _ in runner.calls for argument in call])
+
+    def test_default_prefers_the_standard_phone_when_a_runtime_supports_both(self) -> None:
+        runner = FakeCommandRunner(
+            runtimes=[
+                {
+                    "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+                    "isAvailable": True,
+                    "supportedDeviceTypes": [
+                        {
+                            "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+                        },
+                        {
+                            "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+                        },
+                    ],
+                }
+            ]
+        )
+
+        simulator_setup.prepare_task_simulator(
+            task_name="device-hub-test-app",
+            run_command=runner,
+        )
+
+        self.assertEqual(
+            runner.created_device_types,
+            ["com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"],
+        )
+
     def test_selects_a_device_type_supported_by_the_selected_runtime(self) -> None:
         runner = FakeCommandRunner(
             runtimes=[
