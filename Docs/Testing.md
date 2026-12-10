@@ -168,7 +168,13 @@ python3 BuildSupport/simulator_setup.py validate-task --udid "$UDID" --name "$SI
 python3 BuildSupport/simulator_setup.py cleanup --udid "$UDID" --name "$SIM_NAME"
 ```
 
-The default is the newest installed iOS 27.0-or-later runtime. To test the
+The default is the standard iPhone (currently iPhone 17 Pro) on the newest
+installed iOS 27.0-or-later runtime that supports it. A newer runtime that
+offers only another model, such as the two-screen iPhone Duo, is used only
+when that model is asked for with `--device-type`, or when no installed
+runtime supports the standard iPhone. The app smoke test drives the first
+screen through AXe, which was observed not to focus a text field on the
+iPhone Duo's cover display, so the two-screen model is opt-in. To test the
 stable floor explicitly, add `--runtime-version 27.0` and choose a phone or
 iPad listed as supported by that runtime, for example:
 

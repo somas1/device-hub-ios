@@ -24,6 +24,10 @@ IDENTIFIER_PATTERN = re.compile(
 )
 TASK_NAME_PATTERN = re.compile(r"[^A-Za-z0-9_-]+")
 TASK_MARKER = " - Codex "
+# The default test phone. A newer runtime that offers only another model, such
+# as the two-screen iPhone Duo, is used only when that model is asked for by
+# name or no runtime supports this one.
+STANDARD_IPHONE_NAME = "iPhone 17 Pro"
 MINIMUM_IOS_RUNTIME = (27, 0, 0)
 CommandRunner = Callable[[tuple[str, ...], bool], str]
 SimSlimConfiguration = tuple[str, Path]
@@ -184,7 +188,11 @@ def select_runtime(
     requested_version: str | None = None,
     requested_device_type_name: str | None = None,
 ) -> SimulatorRuntime:
-    """Select the newest installed runtime within the app floor and selected SDK."""
+    """Select the newest installed runtime within the app floor and selected SDK.
+
+    With no version or model requested, runtimes that support the standard
+    iPhone come first, then the newest runtime with any iPhone.
+    """
 
     requested_components: tuple[int, ...] | None = None
     if requested_version is not None:
@@ -234,7 +242,13 @@ def select_runtime(
     )
     if not isinstance(payload, dict) or not isinstance(payload.get("runtimes"), list):
         raise SimulatorSetupError("simctl runtime inventory is malformed")
-    candidates: list[tuple[tuple[int, ...], str]] = []
+    standard_identifiers = {
+        device["identifier"]
+        for device in available_device_types
+        if device["name"] == STANDARD_IPHONE_NAME
+    }
+    prefer_standard = requested_device_type_name is None
+    candidates: list[tuple[bool, tuple[int, ...], str]] = []
     prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
     for runtime in payload["runtimes"]:
         if (
@@ -278,7 +292,13 @@ def select_runtime(
                 )
             )
         ):
-            candidates.append((version, identifier))
+            candidates.append(
+                (
+                    prefer_standard and not standard_identifiers.isdisjoint(supported_identifiers),
+                    version,
+                    identifier,
+                )
+            )
     if not candidates:
         if requested_version is not None:
             raise SimulatorSetupError(
@@ -294,7 +314,7 @@ def select_runtime(
             "no available iOS simulator runtime between 27.0 and selected "
             f"iOS SDK {sdk_version} supports an iPhone device type"
         )
-    selected_identifier = max(candidates, key=lambda candidate: candidate[0])[1]
+    selected_identifier = max(candidates, key=lambda candidate: candidate[:2])[2]
     selected_runtime = next(
         runtime
         for runtime in payload["runtimes"]
@@ -343,15 +363,11 @@ def device_type_identifier(
             for device in candidates
             if device["identifier"] in supported_device_type_identifiers
         )
-        preferred = next(
-            (device for device in compatible if device["name"] == "iPhone Duo"),
-            None,
-        )
         standard = next(
-            (device for device in compatible if device["name"] == "iPhone 17 Pro"),
+            (device for device in compatible if device["name"] == STANDARD_IPHONE_NAME),
             None,
         )
-        selected = preferred or standard or next(
+        selected = standard or next(
             (device for device in compatible if device["name"].startswith("iPhone ")),
             None,
         )
